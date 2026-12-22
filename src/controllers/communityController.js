@@ -12,7 +12,7 @@ const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
 
 const execFileAsync = promisify(execFile);
-const REVIEW_UPLOAD_DIR = path.resolve(__dirname, '../../../frontend/public/uploads');
+const REVIEW_UPLOAD_DIR = require('../config/uploadDir');
 const MAX_REVIEW_VIDEO_SECONDS = 5;
 const ALLOWED_IMAGE_EXT = {
   'image/jpeg': 'jpg',

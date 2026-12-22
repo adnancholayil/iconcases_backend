@@ -21,7 +21,7 @@ const asyncHandler = require('../utils/asyncHandler');
 const generateToken = require('../utils/generateToken');
 const { recalcProductRating } = require('./communityController');
 
-const UPLOAD_ROOT = path.resolve(__dirname, '../../../frontend/public/uploads');
+const UPLOAD_ROOT = require('../config/uploadDir');
 const UPLOAD_DIR = UPLOAD_ROOT;
 const VIDEO_UPLOAD_DIR = UPLOAD_ROOT;
 

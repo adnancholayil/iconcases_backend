@@ -16,16 +16,37 @@ const newsletterRoutes = require('./routes/newsletterRoutes');
 const storefrontRoutes = require('./routes/storefrontRoutes');
 const adminRoutes = require('./routes/adminRoutes');
 const { notFound, errorHandler } = require('./middleware/errorMiddleware');
+const UPLOAD_ROOT = require('./config/uploadDir');
 
 const app = express();
+
+// Trust first proxy (Render / Railway / Vercel) so rate-limit reads real client IPs
+app.set('trust proxy', 1);
+
+// Build allowed CORS origins from comma-separated CLIENT_URL + Vercel previews + local dev
+const configuredOrigins = String(process.env.CLIENT_URL || '')
+  .split(',')
+  .map((s) => s.trim().replace(/\/$/, ''))
+  .filter(Boolean);
+const localDevOrigins = ['http://localhost:3000', 'http://127.0.0.1:3000'];
 
 // Security & middleware
 app.use(helmet({ crossOriginResourcePolicy: false }));
 app.use(
   cors({
-    origin: process.env.CLIENT_URL
-      ? [process.env.CLIENT_URL, 'http://localhost:3000', 'http://127.0.0.1:3000']
-      : true,
+    origin: (origin, callback) => {
+      if (!origin) return callback(null, true); // server-to-server / curl / health checks
+      const clean = origin.replace(/\/$/, '');
+      if (
+        configuredOrigins.length === 0 ||
+        configuredOrigins.includes(clean) ||
+        localDevOrigins.includes(clean) ||
+        /\.vercel\.app$/i.test(new URL(clean).hostname)
+      ) {
+        return callback(null, true);
+      }
+      return callback(new Error(`CORS blocked for origin: ${origin}`));
+    },
     credentials: true,
     allowedHeaders: ['Content-Type', 'Authorization', 'x-session-id'],
   })
@@ -35,8 +56,6 @@ app.use(express.urlencoded({ extended: true }));
 
 // Unified single uploads folder for all images (WebP) and videos (MP4)
 // Served directly with HTTP 206 byte-range support & 1-year immutable cache
-const UPLOAD_ROOT = path.resolve(__dirname, '../../frontend/public/uploads');
-fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
 app.use(
   '/uploads',
   express.static(UPLOAD_ROOT, {

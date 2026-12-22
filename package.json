@@ -1,8 +1,11 @@
 {
-  "name": "covera-backend",
+  "name": "icon-backend",
   "version": "1.0.0",
-  "description": "Covera luxury mobile case e-commerce REST API (Node.js, Express, MongoDB)",
+  "description": "Icon luxury mobile cases & accessories REST API (Node.js, Express, MongoDB)",
   "main": "server.js",
+  "engines": {
+    "node": ">=18.18.0"
+  },
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
