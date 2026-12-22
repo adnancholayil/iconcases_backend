@@ -1,0 +1,171 @@
+const SiteSettings = require('../models/SiteSettings');
+const Offer = require('../models/Offer');
+const ApiError = require('../utils/ApiError');
+const asyncHandler = require('../utils/asyncHandler');
+
+// @desc    Public storefront configuration (theme, brand, announcement, active hero slides)
+// @route   GET /api/storefront/config
+// @access  Public
+const getStorefrontConfig = asyncHandler(async (req, res) => {
+  const settings = await SiteSettings.findOne({ key: 'default' }).lean();
+  const activeSlides = (settings?.heroSlides || [])
+    .filter((s) => s.isActive !== false)
+    .sort((a, b) => (a.order || 0) - (b.order || 0));
+
+  res.json({
+    success: true,
+    data: {
+      brandName: settings?.brandName || 'icon',
+      announcementEnabled: Boolean(settings?.announcementEnabled),
+      announcementText: settings?.announcementText || '',
+      newsletterHeadline:
+        settings?.newsletterHeadline || 'Subscribe to get 15% off your first case',
+      freeShippingThreshold: settings?.freeShippingThreshold ?? 1999,
+      payments: {
+        codEnabled: settings?.payments?.codEnabled !== false,
+        codFee:
+          typeof settings?.payments?.codFee === 'number'
+            ? settings.payments.codFee
+            : 150,
+        upiEnabled: settings?.payments?.upiEnabled !== false,
+        upiId: settings?.payments?.upiId || 'icon@upi',
+        upiPayeeName: settings?.payments?.upiPayeeName || 'Icon Studio',
+        phonepeEnabled: settings?.payments?.phonepeEnabled !== false,
+      },
+      theme: settings?.theme || {
+        forest: '#123123',
+        forestLight: '#1b4733',
+        sage: '#7c8769',
+        newsletterBg: '#7b927a',
+        limepill: '#e7f991',
+        cardBg: '#f4f4f4',
+        saleBadge: '#b94a3e',
+        bestBadge: '#789278',
+      },
+      heroSlides: activeSlides,
+      promoPopup: {
+        enabled: Boolean(settings?.promoPopup?.enabled),
+        eyebrow: settings?.promoPopup?.eyebrow || 'NEW SEASON',
+        title: settings?.promoPopup?.title || 'Atelier Series — Everyday Carry',
+        subtitle:
+          settings?.promoPopup?.subtitle ||
+          'Hand-finished Italian leather and 600D aramid protection engineered for flagship devices.',
+        image: settings?.promoPopup?.image || '/images/real/atelier-sage-3.webp',
+        ctaLabel: settings?.promoPopup?.ctaLabel || 'Explore Cases',
+        ctaHref: settings?.promoPopup?.ctaHref || '/shop',
+        delaySeconds:
+          typeof settings?.promoPopup?.delaySeconds === 'number'
+            ? settings.promoPopup.delaySeconds
+            : 2,
+        frequency: settings?.promoPopup?.frequency === 'always' ? 'always' : 'session',
+        updatedStamp: settings?.promoPopup?.updatedStamp || '',
+      },
+    },
+  });
+});
+
+// @desc    Validate promo code against MongoDB offers
+// @route   POST /api/storefront/offers/validate
+// @access  Public
+const validateOffer = asyncHandler(async (req, res) => {
+  const { code, subtotal = 0 } = req.body;
+  if (!code || !String(code).trim()) {
+    throw new ApiError(400, 'Please enter a promo code.');
+  }
+
+  const normalized = String(code).trim().toUpperCase();
+  const offer = await Offer.findOne({ code: normalized });
+
+  if (!offer || !offer.isActive) {
+    throw new ApiError(404, 'This promo code is invalid or no longer active.');
+  }
+
+  if (offer.expiresAt && new Date(offer.expiresAt) < new Date()) {
+    throw new ApiError(400, 'This promo code has expired.');
+  }
+
+  const numericSubtotal = Number(subtotal) || 0;
+  if (offer.minOrderAmount > 0 && numericSubtotal < offer.minOrderAmount) {
+    throw new ApiError(
+      400,
+      `Minimum order of ₹${offer.minOrderAmount.toLocaleString('en-IN')} required for ${offer.code}.`
+    );
+  }
+
+  const discountAmount =
+    offer.discountType === 'percent'
+      ? Number(((numericSubtotal * offer.discountValue) / 100).toFixed(2))
+      : Number(Math.min(numericSubtotal, offer.discountValue).toFixed(2));
+
+  res.json({
+    success: true,
+    data: {
+      code: offer.code,
+      title: offer.title,
+      discountType: offer.discountType,
+      discountValue: offer.discountValue,
+      minOrderAmount: offer.minOrderAmount,
+      discountAmount,
+    },
+  });
+});
+
+// Simple in-memory cache for India Post pincode lookups
+const pincodeCache = new Map();
+
+// @desc    Lookup Indian pincode for checkout auto-fill
+// @route   GET /api/storefront/pincode/:pin
+// @access  Public
+const lookupPincode = asyncHandler(async (req, res) => {
+  const pin = String(req.params.pin || '').replace(/\D/g, '');
+  if (pin.length !== 6) {
+    throw new ApiError(400, 'Please enter a valid 6-digit Indian pincode.');
+  }
+
+  const cached = pincodeCache.get(pin);
+  if (cached && cached.expiresAt > Date.now()) {
+    return res.json({ success: true, data: cached.data });
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch(`https://api.postalpincode.in/pincode/${pin}`, {
+      signal: controller.signal,
+    });
+    const json = await response.json();
+    const record = Array.isArray(json) ? json[0] : null;
+    if (
+      !record ||
+      record.Status !== 'Success' ||
+      !Array.isArray(record.PostOffice) ||
+      record.PostOffice.length === 0
+    ) {
+      throw new ApiError(404, `No postal area found for pincode ${pin}.`);
+    }
+
+    const offices = record.PostOffice;
+    const primary = offices[0];
+    const areas = [...new Set(offices.map((o) => o.Name).filter(Boolean))].slice(0, 8);
+    const data = {
+      pincode: pin,
+      city: primary.District || primary.Block || primary.Name || '',
+      block: primary.Block && primary.Block !== 'NA' ? primary.Block : '',
+      district: primary.District || '',
+      state: primary.State || '',
+      country: primary.Country || 'India',
+      areas,
+      serviceable: offices.some((o) => o.DeliveryStatus === 'Delivery') || true,
+    };
+
+    pincodeCache.set(pin, { data, expiresAt: Date.now() + 24 * 60 * 60 * 1000 });
+    return res.json({ success: true, data });
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    throw new ApiError(502, 'Could not verify pincode right now. Please enter city manually.');
+  } finally {
+    clearTimeout(timeout);
+  }
+});
+
+module.exports = { getStorefrontConfig, validateOffer, lookupPincode };

@@ -1,0 +1,1149 @@
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
+
+const execFileAsync = promisify(execFile);
+
+const User = require('../models/User');
+const Product = require('../models/Product');
+const Collection = require('../models/Collection');
+const Order = require('../models/Order');
+const Offer = require('../models/Offer');
+const Newsletter = require('../models/Newsletter');
+const SiteSettings = require('../models/SiteSettings');
+const Review = require('../models/Review');
+const SocialMedia = require('../models/SocialMedia');
+const ApiError = require('../utils/ApiError');
+const asyncHandler = require('../utils/asyncHandler');
+const generateToken = require('../utils/generateToken');
+const { recalcProductRating } = require('./communityController');
+
+const UPLOAD_ROOT = path.resolve(__dirname, '../../../frontend/public/uploads');
+const UPLOAD_DIR = UPLOAD_ROOT;
+const VIDEO_UPLOAD_DIR = UPLOAD_ROOT;
+
+const slugify = (text) =>
+  String(text || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+
+// ============ ADMIN AUTH ============
+
+// @desc    Admin login (strict role === 'admin' check)
+// @route   POST /api/admin/auth/login
+// @access  Public (rate-limited)
+const adminLogin = asyncHandler(async (req, res) => {
+  const { email, password } = req.body;
+  if (!email || !password) {
+    throw new ApiError(400, 'Please enter both email and password.');
+  }
+
+  const user = await User.findOne({ email: String(email).toLowerCase().trim() }).select(
+    '+password +failedLoginAttempts +lockUntil'
+  );
+
+  // Brute-force lockout protection
+  if (user && user.lockUntil && user.lockUntil > new Date()) {
+    const waitMin = Math.ceil((user.lockUntil.getTime() - Date.now()) / 60000);
+    throw new ApiError(
+      429,
+      `Too many failed login attempts. Try again in ${waitMin} minute(s).`
+    );
+  }
+
+  const valid = user && user.role === 'admin' && (await user.matchPassword(password));
+  if (!valid) {
+    if (user && user.role === 'admin') {
+      user.failedLoginAttempts = (user.failedLoginAttempts || 0) + 1;
+      if (user.failedLoginAttempts >= 5) {
+        user.lockUntil = new Date(Date.now() + 10 * 60 * 1000);
+        user.failedLoginAttempts = 0;
+      }
+      await user.save({ validateBeforeSave: false });
+    }
+    // Identical generic error prevents account enumeration
+    throw new ApiError(401, 'Invalid administrator credentials.');
+  }
+
+  user.failedLoginAttempts = 0;
+  user.lockUntil = null;
+  user.lastLoginAt = new Date();
+  await user.save({ validateBeforeSave: false });
+
+  const token = generateToken(user._id);
+  res.json({
+    success: true,
+    data: {
+      admin: {
+        _id: user._id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+      },
+      token,
+    },
+  });
+});
+
+// @desc    Get current verified admin
+// @route   GET /api/admin/auth/me
+// @access  Admin
+const getAdminMe = asyncHandler(async (req, res) => {
+  res.json({
+    success: true,
+    data: req.user,
+  });
+});
+
+// @desc    Change admin password
+// @route   PATCH /api/admin/auth/password
+// @access  Admin
+const changeAdminPassword = asyncHandler(async (req, res) => {
+  const { currentPassword, newPassword } = req.body;
+  if (!currentPassword || !newPassword || String(newPassword).length < 8) {
+    throw new ApiError(400, 'New password must be at least 8 characters.');
+  }
+
+  const admin = await User.findById(req.user._id).select('+password');
+  if (!admin || !(await admin.matchPassword(currentPassword))) {
+    throw new ApiError(401, 'Current password is incorrect.');
+  }
+
+  admin.password = newPassword;
+  await admin.save();
+  res.json({ success: true, message: 'Administrator password updated successfully.' });
+});
+
+// ============ DASHBOARD ============
+
+const getDashboardStats = asyncHandler(async (req, res) => {
+  const [
+    totalProducts,
+    totalCategories,
+    totalOrders,
+    activeOffers,
+    totalSubscribers,
+    revenueAgg,
+    recentOrders,
+    lowStockProducts,
+  ] = await Promise.all([
+    Product.countDocuments(),
+    Collection.countDocuments(),
+    Order.countDocuments(),
+    Offer.countDocuments({ isActive: true }),
+    Newsletter.countDocuments(),
+    Order.aggregate([
+      { $group: { _id: null, total: { $sum: '$totalPrice' }, avg: { $avg: '$totalPrice' } } },
+    ]),
+    Order.find().sort({ createdAt: -1 }).limit(6),
+    Product.find({ countInStock: { $lte: 40 } })
+      .sort({ countInStock: 1 })
+      .limit(5)
+      .select('name slug sku countInStock image price'),
+  ]);
+
+  const statusCounts = await Order.aggregate([
+    { $group: { _id: '$status', count: { $sum: 1 } } },
+  ]);
+
+  res.json({
+    success: true,
+    data: {
+      totalRevenue: Number((revenueAgg[0]?.total || 0).toFixed(2)),
+      avgOrderValue: Number((revenueAgg[0]?.avg || 0).toFixed(2)),
+      totalOrders,
+      totalProducts,
+      totalCategories,
+      activeOffers,
+      totalSubscribers,
+      statusCounts,
+      recentOrders,
+      lowStockProducts,
+    },
+  });
+});
+
+// ============ PRODUCTS CRUD ============
+
+const listAdminProducts = asyncHandler(async (req, res) => {
+  const { productType } = req.query;
+  const filter = {};
+  if (productType === 'accessory') {
+    filter.productType = 'accessory';
+  } else if (productType === 'case') {
+    filter.productType = { $ne: 'accessory' };
+  }
+  const products = await Product.find(filter)
+    .populate('collectionRef', 'name slug')
+    .sort({ displayOrder: 1, createdAt: -1 });
+  res.json({ success: true, count: products.length, data: products });
+});
+
+const createProduct = asyncHandler(async (req, res) => {
+  const body = req.body;
+  if (!body.name || !body.category || body.price === undefined) {
+    throw new ApiError(400, 'Name, category, and price are required.');
+  }
+
+  const slug = slugify(body.slug || body.name);
+  const collectionSlug = slugify(body.collectionSlug || body.category);
+  const col = await Collection.findOne({ slug: collectionSlug });
+
+  const sku =
+    body.sku?.trim().toUpperCase() ||
+    `CVR-${slug.slice(0, 3).toUpperCase()}-${Math.floor(100 + Math.random() * 899)}`;
+
+  const normalizeVariants = (raw) => {
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((v) => v && v.name && v.name.trim() && (v.image || (v.gallery && v.gallery[0])))
+      .map((v) => {
+        const cleanGallery = Array.isArray(v.gallery) ? v.gallery.filter(Boolean) : [];
+        const mainImg = v.image || cleanGallery[0];
+        return {
+          name: String(v.name).trim(),
+          colorHex: /^#[0-9a-fA-F]{3,8}$/.test(String(v.colorHex || '')) ? v.colorHex : '#123123',
+          image: mainImg,
+          gallery: cleanGallery.length > 0 ? cleanGallery : [mainImg],
+          price: v.price !== '' && v.price !== null && v.price !== undefined ? Number(v.price) : null,
+          countInStock: Number(v.countInStock) >= 0 ? Number(v.countInStock) : 25,
+        };
+      });
+  };
+
+  const variants = normalizeVariants(body.variants);
+  const rawGallery = Array.isArray(body.gallery) ? body.gallery.filter(Boolean) : [];
+  const mainImage = body.image || rawGallery[0] || variants[0]?.image || '/images/cases/case-atelier-sage.svg';
+  const finalGallery = rawGallery.length > 0 ? rawGallery : [mainImage];
+
+  const product = await Product.create({
+    name: body.name.trim(),
+    slug,
+    sku,
+    productType: body.productType === 'accessory' ? 'accessory' : 'case',
+    category: body.category,
+    collectionRef: col?._id || undefined,
+    collectionSlug,
+    price: Number(body.price),
+    compareAtPrice:
+      body.compareAtPrice !== '' && body.compareAtPrice !== null && body.compareAtPrice !== undefined
+        ? Number(body.compareAtPrice)
+        : null,
+    badge: body.badge || null,
+    shortDescription: body.shortDescription || `${body.name} crafted by Icon.`,
+    description: body.description || body.shortDescription || `${body.name} crafted by Icon.`,
+    image: mainImage,
+    gallery: finalGallery,
+    variants,
+    benefits: Array.isArray(body.benefits)
+      ? body.benefits.filter(Boolean)
+      : typeof body.benefits === 'string'
+      ? body.benefits.split('\n').map((s) => s.trim()).filter(Boolean)
+      : [],
+    materials: Array.isArray(body.materials) ? body.materials : [],
+    compatibility: Array.isArray(body.compatibility)
+      ? body.compatibility.filter(Boolean)
+      : typeof body.compatibility === 'string'
+      ? body.compatibility.split(',').map((s) => s.trim()).filter(Boolean)
+      : body.productType === 'accessory'
+        ? []
+        : ['iPhone 16 Pro', 'iPhone 16 Pro Max', 'iPhone 16', 'iPhone 15 Pro'],
+    dropRating:
+      body.dropRating ||
+      (body.productType === 'accessory' ? '1-Year Warranty' : '10 ft / 3.0 m drop tested'),
+    thickness:
+      body.thickness ||
+      (body.productType === 'accessory' ? 'Precision Tech' : '1.6 mm slim profile'),
+    specLabel: body.specLabel || '',
+    magsafe: body.productType === 'accessory' ? Boolean(body.magsafe) : body.magsafe !== false,
+    countInStock: Number(body.countInStock) >= 0 ? Number(body.countInStock) : 50,
+    rating: Number(body.rating) || 4.8,
+    reviewCount: Number(body.reviewCount) || 0,
+    isBestSeller: Boolean(body.isBestSeller),
+    isNewArrival: Boolean(body.isNewArrival),
+    isFeatured: body.isFeatured !== false,
+    displayOrder: Number(body.displayOrder) || 99,
+  });
+
+  res.status(201).json({ success: true, data: product });
+});
+
+const updateProduct = asyncHandler(async (req, res) => {
+  const product = await Product.findById(req.params.id);
+  if (!product) throw new ApiError(404, 'Product not found.');
+
+  const body = req.body;
+  const updatable = [
+    'name',
+    'sku',
+    'productType',
+    'category',
+    'shortDescription',
+    'description',
+    'image',
+    'dropRating',
+    'thickness',
+    'specLabel',
+  ];
+  updatable.forEach((field) => {
+    if (body[field] !== undefined) product[field] = body[field];
+  });
+
+  if (body.slug) product.slug = slugify(body.slug);
+  if (body.collectionSlug) {
+    product.collectionSlug = slugify(body.collectionSlug);
+    const col = await Collection.findOne({ slug: product.collectionSlug });
+    product.collectionRef = col?._id || product.collectionRef;
+  }
+  if (body.price !== undefined) product.price = Number(body.price);
+  if (body.compareAtPrice !== undefined) {
+    product.compareAtPrice =
+      body.compareAtPrice === '' || body.compareAtPrice === null
+        ? null
+        : Number(body.compareAtPrice);
+  }
+  if (body.badge !== undefined) product.badge = body.badge || null;
+  if (body.countInStock !== undefined) product.countInStock = Math.max(0, Number(body.countInStock));
+  if (body.displayOrder !== undefined) product.displayOrder = Number(body.displayOrder);
+  if (body.magsafe !== undefined) product.magsafe = Boolean(body.magsafe);
+  if (body.isBestSeller !== undefined) product.isBestSeller = Boolean(body.isBestSeller);
+  if (body.isNewArrival !== undefined) product.isNewArrival = Boolean(body.isNewArrival);
+  if (body.isFeatured !== undefined) product.isFeatured = Boolean(body.isFeatured);
+  if (body.benefits !== undefined) {
+    product.benefits = Array.isArray(body.benefits)
+      ? body.benefits.filter(Boolean)
+      : String(body.benefits).split('\n').map((s) => s.trim()).filter(Boolean);
+  }
+  if (body.compatibility !== undefined) {
+    product.compatibility = Array.isArray(body.compatibility)
+      ? body.compatibility.filter(Boolean)
+      : String(body.compatibility).split(',').map((s) => s.trim()).filter(Boolean);
+  }
+  if (Array.isArray(body.gallery)) {
+    const cleanGallery = body.gallery.filter(Boolean);
+    product.gallery = cleanGallery;
+    if (cleanGallery.length > 0 && !body.image) {
+      product.image = cleanGallery[0];
+    }
+  } else if (body.image && (!product.gallery || product.gallery.length === 0)) {
+    product.gallery = [body.image];
+  }
+  if (Array.isArray(body.variants)) {
+    product.variants = body.variants
+      .filter((v) => v && v.name && v.name.trim() && (v.image || (v.gallery && v.gallery[0])))
+      .map((v) => {
+        const cleanGallery = Array.isArray(v.gallery) ? v.gallery.filter(Boolean) : [];
+        const mainImg = v.image || cleanGallery[0];
+        return {
+          name: String(v.name).trim(),
+          colorHex: /^#[0-9a-fA-F]{3,8}$/.test(String(v.colorHex || '')) ? v.colorHex : '#123123',
+          image: mainImg,
+          gallery: cleanGallery.length > 0 ? cleanGallery : [mainImg],
+          price: v.price !== '' && v.price !== null && v.price !== undefined ? Number(v.price) : null,
+          countInStock: Number(v.countInStock) >= 0 ? Number(v.countInStock) : 25,
+        };
+      });
+  }
+
+  await product.save();
+  res.json({ success: true, data: product });
+});
+
+const deleteProduct = asyncHandler(async (req, res) => {
+  const product = await Product.findByIdAndDelete(req.params.id);
+  if (!product) throw new ApiError(404, 'Product not found.');
+  res.json({ success: true, message: 'Product deleted.' });
+});
+
+// ============ COLLECTIONS / CATEGORIES CRUD ============
+
+const listAdminCollections = asyncHandler(async (req, res) => {
+  const collections = await Collection.find().sort({ order: 1, createdAt: 1 }).lean();
+  const counts = await Product.aggregate([
+    { $group: { _id: '$collectionSlug', count: { $sum: 1 } } },
+  ]);
+  const countMap = counts.reduce((acc, c) => {
+    acc[c._id] = c.count;
+    return acc;
+  }, {});
+
+  const data = collections.map((col) => ({
+    ...col,
+    productCount: countMap[col.slug] || 0,
+  }));
+  res.json({ success: true, count: data.length, data });
+});
+
+const createCollection = asyncHandler(async (req, res) => {
+  const { name, slug, eyebrow, description, image, featured, order } = req.body;
+  if (!name || !description) {
+    throw new ApiError(400, 'Category name and description are required.');
+  }
+  const collection = await Collection.create({
+    name: name.trim(),
+    slug: slugify(slug || name),
+    eyebrow: eyebrow || 'COLLECTION',
+    description: description.trim(),
+    image: image || '/images/cases/col-magsafe.svg',
+    featured: Boolean(featured),
+    order: Number(order) || 0,
+  });
+  res.status(201).json({ success: true, data: collection });
+});
+
+const updateCollection = asyncHandler(async (req, res) => {
+  const col = await Collection.findById(req.params.id);
+  if (!col) throw new ApiError(404, 'Category not found.');
+  const { name, slug, eyebrow, description, image, featured, order } = req.body;
+  if (name !== undefined) col.name = name.trim();
+  if (slug !== undefined && slug.trim()) col.slug = slugify(slug);
+  if (eyebrow !== undefined) col.eyebrow = eyebrow.trim();
+  if (description !== undefined) col.description = description.trim();
+  if (image !== undefined) col.image = image;
+  if (featured !== undefined) col.featured = Boolean(featured);
+  if (order !== undefined) col.order = Number(order) || 0;
+  await col.save();
+  res.json({ success: true, data: col });
+});
+
+const deleteCollection = asyncHandler(async (req, res) => {
+  const col = await Collection.findByIdAndDelete(req.params.id);
+  if (!col) throw new ApiError(404, 'Category not found.');
+  res.json({ success: true, message: 'Category deleted.' });
+});
+
+// ============ OFFERS CRUD ============
+
+const listOffers = asyncHandler(async (req, res) => {
+  const offers = await Offer.find().sort({ createdAt: -1 });
+  res.json({ success: true, count: offers.length, data: offers });
+});
+
+const createOffer = asyncHandler(async (req, res) => {
+  const {
+    code,
+    title,
+    description,
+    discountType = 'percent',
+    discountValue,
+    minOrderAmount = 0,
+    isActive = true,
+    showBanner = false,
+    expiresAt = null,
+  } = req.body;
+  if (!code || !title || discountValue === undefined) {
+    throw new ApiError(400, 'Promo code, title, and discount value are required.');
+  }
+  const offer = await Offer.create({
+    code: String(code).trim().toUpperCase(),
+    title: title.trim(),
+    description: description || '',
+    discountType,
+    discountValue: Number(discountValue),
+    minOrderAmount: Number(minOrderAmount) || 0,
+    isActive: Boolean(isActive),
+    showBanner: Boolean(showBanner),
+    expiresAt: expiresAt ? new Date(expiresAt) : null,
+  });
+  res.status(201).json({ success: true, data: offer });
+});
+
+const updateOffer = asyncHandler(async (req, res) => {
+  const offer = await Offer.findById(req.params.id);
+  if (!offer) throw new ApiError(404, 'Offer not found.');
+  const fields = [
+    'title',
+    'description',
+    'discountType',
+    'isActive',
+    'showBanner',
+  ];
+  fields.forEach((f) => {
+    if (req.body[f] !== undefined) offer[f] = req.body[f];
+  });
+  if (req.body.code) offer.code = String(req.body.code).trim().toUpperCase();
+  if (req.body.discountValue !== undefined) offer.discountValue = Number(req.body.discountValue);
+  if (req.body.minOrderAmount !== undefined) offer.minOrderAmount = Number(req.body.minOrderAmount) || 0;
+  if (req.body.expiresAt !== undefined) {
+    offer.expiresAt = req.body.expiresAt ? new Date(req.body.expiresAt) : null;
+  }
+  await offer.save();
+  res.json({ success: true, data: offer });
+});
+
+const deleteOffer = asyncHandler(async (req, res) => {
+  const offer = await Offer.findByIdAndDelete(req.params.id);
+  if (!offer) throw new ApiError(404, 'Offer not found.');
+  res.json({ success: true, message: 'Offer deleted.' });
+});
+
+// ============ SITE SETTINGS / BANNERS / COLOR THEME ============
+
+const getSettings = asyncHandler(async (req, res) => {
+  let settings = await SiteSettings.findOne({ key: 'default' });
+  if (!settings) {
+    settings = await SiteSettings.create({ key: 'default' });
+  }
+  res.json({ success: true, data: settings });
+});
+
+const updateSettings = asyncHandler(async (req, res) => {
+  let settings = await SiteSettings.findOne({ key: 'default' });
+  if (!settings) {
+    settings = new SiteSettings({ key: 'default' });
+  }
+
+  const {
+    brandName,
+    announcementEnabled,
+    announcementText,
+    newsletterHeadline,
+    freeShippingThreshold,
+    payments,
+    theme,
+    heroSlides,
+    promoPopup,
+  } = req.body;
+
+  if (brandName !== undefined) settings.brandName = String(brandName).trim() || 'icon';
+  if (announcementEnabled !== undefined) settings.announcementEnabled = Boolean(announcementEnabled);
+  if (announcementText !== undefined) settings.announcementText = String(announcementText);
+  if (newsletterHeadline !== undefined) settings.newsletterHeadline = String(newsletterHeadline);
+  if (freeShippingThreshold !== undefined) {
+    settings.freeShippingThreshold = Math.max(0, Number(freeShippingThreshold) || 0);
+  }
+  if (payments && typeof payments === 'object') {
+    const existingPayments = settings.payments || {};
+    settings.payments = {
+      codEnabled:
+        payments.codEnabled !== undefined
+          ? Boolean(payments.codEnabled)
+          : existingPayments.codEnabled !== false,
+      codFee:
+        payments.codFee !== undefined
+          ? Math.max(0, Math.round(Number(payments.codFee) || 0))
+          : typeof existingPayments.codFee === 'number'
+            ? existingPayments.codFee
+            : 150,
+      upiEnabled:
+        payments.upiEnabled !== undefined
+          ? Boolean(payments.upiEnabled)
+          : existingPayments.upiEnabled !== false,
+      upiId:
+        payments.upiId !== undefined
+          ? String(payments.upiId).trim()
+          : existingPayments.upiId || 'icon@upi',
+      upiPayeeName:
+        payments.upiPayeeName !== undefined
+          ? String(payments.upiPayeeName).trim()
+          : existingPayments.upiPayeeName || 'Icon Studio',
+      phonepeEnabled:
+        payments.phonepeEnabled !== undefined
+          ? Boolean(payments.phonepeEnabled)
+          : existingPayments.phonepeEnabled !== false,
+    };
+  }
+  if (theme && typeof theme === 'object') {
+    const safeHex = (val, fallback) =>
+      typeof val === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(val.trim()) ? val.trim() : fallback;
+    settings.theme = {
+      forest: safeHex(theme.forest, settings.theme.forest),
+      forestLight: safeHex(theme.forestLight, settings.theme.forestLight),
+      sage: safeHex(theme.sage, settings.theme.sage),
+      newsletterBg: safeHex(theme.newsletterBg, settings.theme.newsletterBg),
+      limepill: safeHex(theme.limepill, settings.theme.limepill),
+      cardBg: safeHex(theme.cardBg, settings.theme.cardBg),
+      saleBadge: safeHex(theme.saleBadge, settings.theme.saleBadge),
+      bestBadge: safeHex(theme.bestBadge, settings.theme.bestBadge),
+    };
+  }
+  if (Array.isArray(heroSlides)) {
+    settings.heroSlides = heroSlides.map((s, idx) => ({
+      id: s.id || `slide-${Date.now()}-${idx}`,
+      mode: s.mode === 'full' ? 'full' : 'split',
+      eyebrow: s.eyebrow || '',
+      headlineTop: s.headlineTop || 'Precision crafted',
+      headlineBottomPrefix: s.headlineBottomPrefix || '',
+      headlineBottomItalic: s.headlineBottomItalic || '',
+      ctaLabel: s.ctaLabel || 'Shop Now',
+      ctaHref: s.ctaHref || '/shop',
+      leftImage: s.leftImage || '/images/cases/hero-case-left.svg',
+      rightImage: s.rightImage || '/images/hero-right.jpg',
+      image: s.image || '/images/cases/hero-duo.svg',
+      isActive: s.isActive !== false,
+      order: s.order !== undefined ? Number(s.order) : idx + 1,
+    }));
+  }
+  if (promoPopup && typeof promoPopup === 'object') {
+    const existing = settings.promoPopup || {};
+    settings.promoPopup = {
+      enabled:
+        promoPopup.enabled !== undefined
+          ? Boolean(promoPopup.enabled)
+          : Boolean(existing.enabled),
+      eyebrow:
+        promoPopup.eyebrow !== undefined
+          ? String(promoPopup.eyebrow).trim().slice(0, 60)
+          : existing.eyebrow || 'NEW SEASON',
+      title:
+        promoPopup.title !== undefined
+          ? String(promoPopup.title).trim().slice(0, 120)
+          : existing.title || 'Atelier Series — Everyday Carry',
+      subtitle:
+        promoPopup.subtitle !== undefined
+          ? String(promoPopup.subtitle).trim().slice(0, 280)
+          : existing.subtitle || '',
+      image:
+        promoPopup.image !== undefined
+          ? String(promoPopup.image).trim()
+          : existing.image || '/images/real/atelier-sage-3.webp',
+      ctaLabel:
+        promoPopup.ctaLabel !== undefined
+          ? String(promoPopup.ctaLabel).trim().slice(0, 40)
+          : existing.ctaLabel || 'Explore Cases',
+      ctaHref:
+        promoPopup.ctaHref !== undefined
+          ? String(promoPopup.ctaHref).trim() || '/shop'
+          : existing.ctaHref || '/shop',
+      delaySeconds:
+        promoPopup.delaySeconds !== undefined
+          ? Math.max(0, Math.min(30, Number(promoPopup.delaySeconds) || 0))
+          : typeof existing.delaySeconds === 'number'
+            ? existing.delaySeconds
+            : 2,
+      frequency:
+        promoPopup.frequency === 'always' || promoPopup.frequency === 'session'
+          ? promoPopup.frequency
+          : existing.frequency || 'session',
+      updatedStamp: String(Date.now()),
+    };
+  }
+
+  await settings.save();
+  res.json({ success: true, data: settings });
+});
+
+// ============ ORDERS & SUBSCRIBERS ============
+
+const listOrders = asyncHandler(async (req, res) => {
+  const orders = await Order.find().sort({ createdAt: -1 });
+  res.json({ success: true, count: orders.length, data: orders });
+});
+
+const updateOrderStatus = asyncHandler(async (req, res) => {
+  const allowedStatuses = [
+    'Confirmed',
+    'Processing',
+    'Packed',
+    'Shipped',
+    'Out for Delivery',
+    'Delivered',
+    'Cancelled',
+  ];
+  const allowedPaymentStatuses = [
+    'Pending',
+    'Verification Pending',
+    'Paid',
+    'Failed',
+    'Refunded',
+  ];
+
+  const order = await Order.findById(req.params.id);
+  if (!order) throw new ApiError(404, 'Order not found.');
+
+  const {
+    status,
+    paymentStatus,
+    courier,
+    trackingId,
+    trackingUrl,
+    estimatedDelivery,
+    note,
+    location,
+    title,
+  } = req.body || {};
+
+  const prevStatus = order.status;
+  if (status !== undefined) {
+    if (!allowedStatuses.includes(status)) {
+      throw new ApiError(400, 'Invalid order status.');
+    }
+    order.status = status;
+  }
+
+  if (paymentStatus !== undefined) {
+    if (!allowedPaymentStatuses.includes(paymentStatus)) {
+      throw new ApiError(400, 'Invalid payment status.');
+    }
+    order.paymentStatus = paymentStatus;
+  }
+
+  if (!order.tracking) {
+    order.tracking = { courier: '', trackingId: '', trackingUrl: '', estimatedDelivery: null, updates: [] };
+  }
+
+  if (courier !== undefined) order.tracking.courier = String(courier).trim();
+  if (trackingId !== undefined) order.tracking.trackingId = String(trackingId).trim();
+  if (trackingUrl !== undefined) {
+    const cleanUrl = String(trackingUrl).trim();
+    if (cleanUrl && !/^https?:\/\//i.test(cleanUrl)) {
+      throw new ApiError(400, 'Tracking URL must start with http:// or https://');
+    }
+    order.tracking.trackingUrl = cleanUrl;
+  }
+  if (estimatedDelivery !== undefined) {
+    order.tracking.estimatedDelivery = estimatedDelivery ? new Date(estimatedDelivery) : null;
+  }
+
+  const trimmedNote = String(note || '').trim();
+  const trimmedTitle = String(title || '').trim();
+  const trimmedLocation = String(location || '').trim();
+
+  if (trimmedNote || trimmedTitle || (status && status !== prevStatus)) {
+    const defaultTitles = {
+      Confirmed: 'Order Confirmed',
+      Processing: 'Order Processing',
+      Packed: 'Packed & Ready to Dispatch',
+      Shipped: order.tracking.courier ? `Shipped via ${order.tracking.courier}` : 'Order Shipped',
+      'Out for Delivery': 'Out for Delivery',
+      Delivered: 'Delivered Successfully',
+      Cancelled: 'Order Cancelled',
+    };
+    order.tracking.updates.push({
+      status: order.status,
+      title: trimmedTitle || defaultTitles[order.status] || order.status,
+      location: trimmedLocation || 'Icon Fulfillment Hub',
+      note:
+        trimmedNote ||
+        (order.tracking.trackingId
+          ? `Tracking ID: ${order.tracking.trackingId}`
+          : `Status updated to ${order.status}.`),
+      timestamp: new Date(),
+    });
+  }
+
+  await order.save();
+  res.json({ success: true, data: order });
+});
+
+const listSubscribers = asyncHandler(async (req, res) => {
+  const subs = await Newsletter.find().sort({ createdAt: -1 });
+  res.json({ success: true, count: subs.length, data: subs });
+});
+
+const deleteSubscriber = asyncHandler(async (req, res) => {
+  await Newsletter.findByIdAndDelete(req.params.id);
+  res.json({ success: true, message: 'Subscriber removed.' });
+});
+
+// ============ SAFE IMAGE UPLOAD ============
+
+const ALLOWED_MIME = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/pjpeg': 'jpg',
+  'image/webp': 'webp',
+  'image/avif': 'avif',
+  'image/gif': 'gif',
+  'image/svg+xml': 'svg',
+};
+
+const uploadImage = asyncHandler(async (req, res) => {
+  const { dataUrl, filename } = req.body;
+  if (!dataUrl || typeof dataUrl !== 'string') {
+    throw new ApiError(400, 'Image data is required.');
+  }
+
+  const match = dataUrl.match(/^data:([^;,]+)(?:;[^;,]+)*;base64,(.+)$/);
+  if (!match) {
+    throw new ApiError(400, 'Invalid image format. Please upload PNG, JPG, WebP, AVIF, GIF, or SVG.');
+  }
+
+  const mime = match[1].toLowerCase().trim();
+  const ext = ALLOWED_MIME[mime];
+  if (!ext) {
+    throw new ApiError(400, `Unsupported image type (${mime}). Allowed: PNG, JPG, WebP, AVIF, GIF, SVG.`);
+  }
+
+  const buffer = Buffer.from(match[2], 'base64');
+  if (buffer.length > 10 * 1024 * 1024) {
+    throw new ApiError(400, 'Image must be smaller than 10 MB.');
+  }
+
+  // Basic SVG sanitization check (reject script tags / event handlers)
+  if (ext === 'svg') {
+    const svgText = buffer.toString('utf8');
+    if (/<script|on\w+\s*=/i.test(svgText)) {
+      throw new ApiError(400, 'SVG file contains disallowed active scripts.');
+    }
+  }
+
+  fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
+  const shortId = crypto.randomBytes(4).toString('hex');
+
+  // Safe SVGs stay vector
+  if (ext === 'svg') {
+    const safeName = `${shortId}.svg`;
+    fs.writeFileSync(path.join(UPLOAD_ROOT, safeName), buffer);
+    return res.status(201).json({
+      success: true,
+      data: {
+        url: `/uploads/${safeName}`,
+        filename: safeName,
+        format: 'svg',
+        sizeBytes: buffer.length,
+      },
+    });
+  }
+
+  // Convert every raster image to high-quality WebP (preserves PNG alpha, zero visible loss, smaller size)
+  const tmpIn = path.join(os.tmpdir(), `adm-${shortId}.${ext}`);
+  const safeName = `${shortId}.webp`;
+  const fullPath = path.join(UPLOAD_ROOT, safeName);
+  fs.writeFileSync(tmpIn, buffer);
+  try {
+    await execFileAsync(
+      'ffmpeg',
+      [
+        '-y',
+        '-loglevel',
+        'error',
+        '-i',
+        tmpIn,
+        '-vf',
+        "scale='min(1600,iw)':'min(1600,ih)':force_original_aspect_ratio=decrease",
+        '-frames:v',
+        '1',
+        '-c:v',
+        'libwebp',
+        '-q:v',
+        '88',
+        '-compression_level',
+        '6',
+        fullPath,
+      ],
+      { timeout: 20000 }
+    );
+  } catch {
+    if (ext === 'webp') {
+      fs.writeFileSync(fullPath, buffer);
+    } else {
+      try { if (fs.existsSync(tmpIn)) fs.unlinkSync(tmpIn); } catch {}
+      try { if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath); } catch {}
+      throw new ApiError(400, 'Could not convert image to WebP. Please try a valid PNG/JPG/WebP.');
+    }
+  } finally {
+    try { if (fs.existsSync(tmpIn)) fs.unlinkSync(tmpIn); } catch {}
+  }
+
+  const outSize = fs.statSync(fullPath).size;
+  res.status(201).json({
+    success: true,
+    data: {
+      url: `/uploads/${safeName}`,
+      filename: safeName,
+      format: 'webp',
+      sizeBytes: outSize,
+    },
+  });
+});
+
+// ============ SAFE VIDEO UPLOAD (DIRECT MP4/WEBM/MOV) ============
+
+const ALLOWED_VIDEO_MIME = {
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'video/quicktime': 'mov',
+  'video/ogg': 'ogv',
+};
+
+const uploadVideo = asyncHandler(async (req, res) => {
+  const rawType = String(req.headers['content-type'] || '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+  const ext = ALLOWED_VIDEO_MIME[rawType];
+  if (!ext) {
+    throw new ApiError(
+      400,
+      `Unsupported video type (${rawType || 'unknown'}). Allowed: MP4, WebM, MOV, OGG.`
+    );
+  }
+
+  if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+    throw new ApiError(400, 'Video file data is required.');
+  }
+
+  if (req.body.length > 40 * 1024 * 1024) {
+    throw new ApiError(400, 'Video must be smaller than 40 MB.');
+  }
+
+  fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
+  const safeName = `v${crypto.randomBytes(4).toString('hex')}.${ext}`;
+  const fullPath = path.join(UPLOAD_ROOT, safeName);
+  fs.writeFileSync(fullPath, req.body);
+
+  res.status(201).json({
+    success: true,
+    data: {
+      url: `/uploads/${safeName}`,
+      filename: safeName,
+    },
+  });
+});
+
+// ============ REVIEWS & SOCIAL MEDIA MANAGEMENT ============
+
+const listAdminReviews = asyncHandler(async (req, res) => {
+  const reviews = await Review.find().sort({ createdAt: -1 }).lean();
+  res.json({ success: true, count: reviews.length, data: reviews });
+});
+
+const createAdminReview = asyncHandler(async (req, res) => {
+  const { productSlug, authorName, rating = 5, title = '', comment, deviceModel = 'iPhone 16 Pro', verified = true, photos = [] } = req.body;
+  if (!productSlug || !authorName || !comment) {
+    throw new ApiError(400, 'Product, author name, and comment are required.');
+  }
+  const product = await Product.findOne({ slug: String(productSlug).toLowerCase() });
+  if (!product) throw new ApiError(404, 'Selected product not found.');
+
+  const review = await Review.create({
+    product: product._id,
+    productSlug: product.slug,
+    authorName: String(authorName).trim(),
+    rating: Math.max(1, Math.min(5, Math.round(Number(rating) || 5))),
+    title: String(title || '').trim(),
+    comment: String(comment).trim(),
+    deviceModel: String(deviceModel || product.compatibility?.[0] || 'iPhone 16 Pro').trim(),
+    verified: Boolean(verified),
+    isApproved: true,
+    photos: Array.isArray(photos) ? photos.filter(Boolean) : [],
+  });
+
+  await recalcProductRating(product._id);
+  res.status(201).json({ success: true, data: review });
+});
+
+const updateAdminReview = asyncHandler(async (req, res) => {
+  const review = await Review.findById(req.params.id);
+  if (!review) throw new ApiError(404, 'Review not found.');
+  if (req.body.isApproved !== undefined) review.isApproved = Boolean(req.body.isApproved);
+  if (req.body.verified !== undefined) review.verified = Boolean(req.body.verified);
+  if (req.body.rating !== undefined) review.rating = Math.max(1, Math.min(5, Math.round(Number(req.body.rating))));
+  if (req.body.title !== undefined) review.title = String(req.body.title).trim();
+  if (req.body.comment !== undefined) review.comment = String(req.body.comment).trim();
+  await review.save();
+  await recalcProductRating(review.product);
+  res.json({ success: true, data: review });
+});
+
+const deleteAdminReview = asyncHandler(async (req, res) => {
+  const review = await Review.findByIdAndDelete(req.params.id);
+  if (!review) throw new ApiError(404, 'Review not found.');
+  await recalcProductRating(review.product);
+  res.json({ success: true, message: 'Review deleted.' });
+});
+
+const listAdminMedia = asyncHandler(async (req, res) => {
+  const items = await SocialMedia.find().sort({ order: 1, createdAt: -1 }).lean();
+  res.json({ success: true, count: items.length, data: items });
+});
+
+// Resolve Instagram /share/ shortlinks into canonical /reel/<ID>/ URLs
+const resolveInstagramShareUrl = async (rawUrl) => {
+  const url = String(rawUrl || '').trim();
+  if (!/instagram\.com\/share\//i.test(url)) return url;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const resp = await fetch(url, {
+      method: 'HEAD',
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    const finalUrl = resp.url || url;
+    const match = finalUrl.match(/instagram\.com\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/i);
+    if (match && match[1]) {
+      return `https://www.instagram.com/reel/${match[1]}/`;
+    }
+    return finalUrl;
+  } catch {
+    return url;
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+// Download public MP4 stream from Instagram /embed/ page so cards truly autoplay + loop
+// without expiring CDN tokens or iframe restrictions.
+const cacheInstagramReelMedia = async (rawUrl, req) => {
+  const match = String(rawUrl || '').match(/instagram\.com\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/i);
+  if (!match || !match[1]) return { streamUrl: '' };
+
+  const id = match[1];
+  fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
+  const filename = `ig-${id}.mp4`;
+  const fullPath = path.join(UPLOAD_ROOT, filename);
+  const publicStreamUrl = `/uploads/${filename}`;
+
+  // Reuse cached file if already saved
+  if (fs.existsSync(fullPath) && fs.statSync(fullPath).size > 1024) {
+    return { streamUrl: publicStreamUrl };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const embedResp = await fetch(`https://www.instagram.com/reel/${id}/embed/`, {
+      signal: controller.signal,
+    });
+    if (!embedResp.ok) return { streamUrl: '' };
+    const html = await embedResp.text();
+    const re = /\\?"video_url\\?":\\?"(https:[^"]+?)(?:\\"|")/;
+    const urlMatch = html.match(re);
+    if (!urlMatch || !urlMatch[1]) return { streamUrl: '' };
+
+    const videoCdnUrl = urlMatch[1]
+      .replace(/\\\\\//g, '/')
+      .replace(/\\\//g, '/')
+      .replace(/\\u0026/g, '&')
+      .replace(/\\$/, '');
+
+    const dlResp = await fetch(videoCdnUrl, { signal: controller.signal });
+    if (!dlResp.ok) return { streamUrl: '' };
+
+    const contentType = String(dlResp.headers.get('content-type') || '').toLowerCase();
+    const contentLength = Number(dlResp.headers.get('content-length') || 0);
+    if (!contentType.startsWith('video/') || contentLength > 50 * 1024 * 1024) {
+      return { streamUrl: '' };
+    }
+
+    const buffer = Buffer.from(await dlResp.arrayBuffer());
+    if (buffer.length < 1024 || buffer.length > 50 * 1024 * 1024) {
+      return { streamUrl: '' };
+    }
+
+    fs.writeFileSync(fullPath, buffer);
+    return { streamUrl: publicStreamUrl };
+  } catch (err) {
+    console.warn(`Could not cache Instagram reel ${id}:`, err.message);
+    return { streamUrl: '' };
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const createAdminMedia = asyncHandler(async (req, res) => {
+  const {
+    type = 'image',
+    url,
+    thumbnail = '',
+    caption = '',
+    authorHandle = '@iconstudio',
+    platform = 'Instagram',
+    productSlug = '',
+    isActive = true,
+    order = 0,
+  } = req.body;
+
+  if (!url || !String(url).trim()) {
+    throw new ApiError(400, 'Please upload an image or provide a valid video URL.');
+  }
+
+  const normalizedType = type === 'video' ? 'video' : 'image';
+  const finalUrl =
+    normalizedType === 'video' ? await resolveInstagramShareUrl(url) : String(url).trim();
+
+  let streamUrl = '';
+  if (normalizedType === 'video' && /instagram\.com\/(?:p|reel|reels|tv)\//i.test(finalUrl)) {
+    const cached = await cacheInstagramReelMedia(finalUrl, req);
+    streamUrl = cached.streamUrl;
+  }
+
+  const item = await SocialMedia.create({
+    type: normalizedType,
+    url: finalUrl,
+    streamUrl,
+    thumbnail: String(thumbnail || '').trim(),
+    caption: String(caption || '').trim(),
+    authorHandle: String(authorHandle || '@iconstudio').trim(),
+    platform,
+    productSlug: String(productSlug || '').toLowerCase().trim(),
+    isActive: Boolean(isActive),
+    order: Number(order) || 0,
+  });
+
+  res.status(201).json({ success: true, data: item });
+});
+
+const updateAdminMedia = asyncHandler(async (req, res) => {
+  const item = await SocialMedia.findById(req.params.id);
+  if (!item) throw new ApiError(404, 'Media item not found.');
+  const fields = ['type', 'url', 'thumbnail', 'caption', 'authorHandle', 'platform', 'isActive', 'order'];
+  fields.forEach((f) => {
+    if (req.body[f] !== undefined) item[f] = req.body[f];
+  });
+  if (req.body.productSlug !== undefined) {
+    item.productSlug = String(req.body.productSlug || '').toLowerCase().trim();
+  }
+  if (item.type === 'video' && (req.body.url !== undefined || req.body.type !== undefined)) {
+    item.url = await resolveInstagramShareUrl(item.url);
+    if (/instagram\.com\/(?:p|reel|reels|tv)\//i.test(item.url)) {
+      const cached = await cacheInstagramReelMedia(item.url, req);
+      item.streamUrl = cached.streamUrl;
+    } else {
+      item.streamUrl = '';
+    }
+  } else if (item.type === 'image') {
+    item.streamUrl = '';
+  }
+  await item.save();
+  res.json({ success: true, data: item });
+});
+
+const deleteAdminMedia = asyncHandler(async (req, res) => {
+  const item = await SocialMedia.findByIdAndDelete(req.params.id);
+  if (!item) throw new ApiError(404, 'Media item not found.');
+  res.json({ success: true, message: 'Media item deleted.' });
+});
+
+module.exports = {
+  adminLogin,
+  getAdminMe,
+  changeAdminPassword,
+  getDashboardStats,
+  listAdminProducts,
+  createProduct,
+  updateProduct,
+  deleteProduct,
+  listAdminCollections,
+  createCollection,
+  updateCollection,
+  deleteCollection,
+  listOffers,
+  createOffer,
+  updateOffer,
+  deleteOffer,
+  getSettings,
+  updateSettings,
+  listOrders,
+  updateOrderStatus,
+  listSubscribers,
+  deleteSubscriber,
+  listAdminReviews,
+  createAdminReview,
+  updateAdminReview,
+  deleteAdminReview,
+  listAdminMedia,
+  createAdminMedia,
+  updateAdminMedia,
+  deleteAdminMedia,
+  uploadImage,
+  uploadVideo,
+};
