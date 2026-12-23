@@ -108,6 +108,10 @@ const productSchema = new mongoose.Schema(
       type: [String],
       default: ['iPhone 16 Pro', 'iPhone 16 Pro Max', 'iPhone 16', 'iPhone 15 Pro'],
     },
+    deviceImages: {
+      type: mongoose.Schema.Types.Mixed,
+      default: {},
+    },
     dropRating: {
       type: String,
       default: '10 ft / 3.0 m drop tested',

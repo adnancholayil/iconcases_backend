@@ -78,7 +78,11 @@ const addToCart = asyncHandler(async (req, res) => {
       : product.price;
   const unitPrice = Math.round(basePrice);
   const effectiveColor = matchedVariant?.name || colorName || '';
-  const effectiveImage = matchedVariant?.image || product.image;
+  const deviceImg =
+    product.deviceImages && typeof product.deviceImages === 'object'
+      ? product.deviceImages[deviceModel]
+      : '';
+  const effectiveImage = deviceImg || matchedVariant?.image || product.image;
 
   const filter = getCartIdentifier(req);
   let cart = await Cart.findOne(filter);

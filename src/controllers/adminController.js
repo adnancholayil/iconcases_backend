@@ -217,7 +217,19 @@ const createProduct = asyncHandler(async (req, res) => {
       });
   };
 
+  const normalizeDeviceImages = (raw) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out = {};
+    Object.entries(raw).forEach(([model, url]) => {
+      const k = String(model || '').trim();
+      const v = String(url || '').trim();
+      if (k && v) out[k] = v;
+    });
+    return out;
+  };
+
   const variants = normalizeVariants(body.variants);
+  const deviceImages = normalizeDeviceImages(body.deviceImages);
   const rawGallery = Array.isArray(body.gallery) ? body.gallery.filter(Boolean) : [];
   const mainImage = body.image || rawGallery[0] || variants[0]?.image || '/images/cases/case-atelier-sage.svg';
   const finalGallery = rawGallery.length > 0 ? rawGallery : [mainImage];
@@ -254,6 +266,7 @@ const createProduct = asyncHandler(async (req, res) => {
       : body.productType === 'accessory'
         ? []
         : ['iPhone 16 Pro', 'iPhone 16 Pro Max', 'iPhone 16', 'iPhone 15 Pro'],
+    deviceImages,
     dropRating:
       body.dropRating ||
       (body.productType === 'accessory' ? '1-Year Warranty' : '10 ft / 3.0 m drop tested'),
@@ -324,6 +337,16 @@ const updateProduct = asyncHandler(async (req, res) => {
     product.compatibility = Array.isArray(body.compatibility)
       ? body.compatibility.filter(Boolean)
       : String(body.compatibility).split(',').map((s) => s.trim()).filter(Boolean);
+  }
+  if (body.deviceImages !== undefined && typeof body.deviceImages === 'object' && body.deviceImages !== null && !Array.isArray(body.deviceImages)) {
+    const cleanDeviceImages = {};
+    Object.entries(body.deviceImages).forEach(([model, url]) => {
+      const k = String(model || '').trim();
+      const v = String(url || '').trim();
+      if (k && v) cleanDeviceImages[k] = v;
+    });
+    product.deviceImages = cleanDeviceImages;
+    product.markModified('deviceImages');
   }
   if (Array.isArray(body.gallery)) {
     const cleanGallery = body.gallery.filter(Boolean);
