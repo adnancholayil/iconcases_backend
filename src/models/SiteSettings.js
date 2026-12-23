@@ -110,6 +110,10 @@ const siteSettingsSchema = new mongoose.Schema(
       updatedStamp: { type: String, default: '' },
       slides: { type: [promoPopupSlideSchema], default: [] },
     },
+    pushKeys: {
+      publicKey: { type: String, default: '', select: false },
+      privateKey: { type: String, default: '', select: false },
+    },
   },
   { timestamps: true }
 );

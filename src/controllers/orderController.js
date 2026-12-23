@@ -14,6 +14,7 @@ const {
   clearOrderCartOnce,
   releaseExpiredReservations,
 } = require('../utils/inventory');
+const { sendPushToAllAdmins } = require('../utils/webPush');
 
 const RESERVATION_TTL_MS = 15 * 60 * 1000; // 15 minutes for online payment completion
 
@@ -227,6 +228,13 @@ const settleVerifiedPhonePeResult = async (order, payload, sourceLabel = 'PhoneP
     });
     await order.save();
     await clearOrderCartOnce(order._id);
+    // Notify subscribed admin mobile/desktop devices of verified paid order
+    sendPushToAllAdmins({
+      title: `New Paid Order · ${order.orderNumber}`,
+      body: `${order.shippingAddress?.fullName || 'Customer'} · ₹${Math.round(order.totalPrice).toLocaleString('en-IN')} · PhonePe Verified`,
+      url: '/adnangalaxy/orders',
+      tag: `order-paid-${order.orderNumber}`,
+    }).catch(() => {});
     return order;
   }
 
@@ -568,6 +576,13 @@ const createOrder = asyncHandler(async (req, res) => {
     if (appliedOffer) {
       await Offer.findByIdAndUpdate(appliedOffer._id, { $inc: { usageCount: 1 } });
     }
+    // Real-time mobile/desktop push alert to all subscribed admins
+    sendPushToAllAdmins({
+      title: `New Order · ${order.orderNumber}`,
+      body: `${order.shippingAddress?.fullName || 'Customer'} · ₹${Math.round(order.totalPrice).toLocaleString('en-IN')} · COD (${order.items?.length || 1} item${(order.items?.length || 1) > 1 ? 's' : ''})`,
+      url: '/adnangalaxy/orders',
+      tag: `order-${order.orderNumber}`,
+    }).catch(() => {});
   }
 
   if (req.user?._id) {
@@ -824,6 +839,12 @@ const submitCancelRequest = asyncHandler(async (req, res) => {
     timestamp: new Date(),
   });
   await order.save();
+  sendPushToAllAdmins({
+    title: `Cancel Request · ${order.orderNumber}`,
+    body: `${order.shippingAddress?.fullName || 'Customer'}: ${cleanReason}`,
+    url: '/adnangalaxy/orders',
+    tag: `cancel-${order.orderNumber}`,
+  }).catch(() => {});
 
   res.json({ success: true, data: order });
 });
@@ -886,6 +907,12 @@ const submitReturnRequest = asyncHandler(async (req, res) => {
     timestamp: new Date(),
   });
   await order.save();
+  sendPushToAllAdmins({
+    title: `${cleanType === 'exchange' ? 'Exchange' : 'Return'} Request · ${order.orderNumber}`,
+    body: `${order.shippingAddress?.fullName || 'Customer'}: ${cleanReason}`,
+    url: '/adnangalaxy/orders',
+    tag: `return-${order.orderNumber}`,
+  }).catch(() => {});
 
   res.json({ success: true, data: order });
 });

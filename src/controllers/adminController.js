@@ -22,6 +22,8 @@ const { getNormalizedPopupSlides } = require('../config/defaultPopupSlides');
 const generateToken = require('../utils/generateToken');
 const { recalcProductRating } = require('./communityController');
 const { restoreOrderStockOnce } = require('../utils/inventory');
+const { getVapidPublicKey, sendPushToAllAdmins } = require('../utils/webPush');
+const PushSubscription = require('../models/PushSubscription');
 
 const UPLOAD_ROOT = require('../config/uploadDir');
 const UPLOAD_DIR = UPLOAD_ROOT;
@@ -1220,6 +1222,75 @@ const getAdminAlerts = asyncHandler(async (req, res) => {
   });
 });
 
+// ============ ADMIN WEB PUSH NOTIFICATIONS (MOBILE & DESKTOP) ============
+
+const getPushPublicKey = asyncHandler(async (req, res) => {
+  const [publicKey, subscribedCount] = await Promise.all([
+    getVapidPublicKey(),
+    PushSubscription.countDocuments(),
+  ]);
+  res.json({ success: true, data: { publicKey, subscribedCount } });
+});
+
+const subscribeAdminPush = asyncHandler(async (req, res) => {
+  const { subscription, deviceLabel } = req.body || {};
+  if (
+    !subscription ||
+    !subscription.endpoint ||
+    !subscription.keys?.p256dh ||
+    !subscription.keys?.auth
+  ) {
+    throw new ApiError(400, 'Invalid push subscription object.');
+  }
+
+  const saved = await PushSubscription.findOneAndUpdate(
+    { endpoint: String(subscription.endpoint).trim() },
+    {
+      $set: {
+        admin: req.user._id,
+        endpoint: String(subscription.endpoint).trim(),
+        keys: {
+          p256dh: String(subscription.keys.p256dh),
+          auth: String(subscription.keys.auth),
+        },
+        userAgent: String(req.headers['user-agent'] || '').slice(0, 240),
+        deviceLabel: String(deviceLabel || 'Admin Device').trim().slice(0, 80),
+      },
+    },
+    { upsert: true, new: true }
+  );
+
+  const subscribedCount = await PushSubscription.countDocuments();
+  res.status(201).json({
+    success: true,
+    data: { id: saved._id, subscribedCount },
+  });
+});
+
+const unsubscribeAdminPush = asyncHandler(async (req, res) => {
+  const endpoint = String(req.body?.endpoint || '').trim();
+  if (!endpoint) {
+    throw new ApiError(400, 'Endpoint is required.');
+  }
+  await PushSubscription.deleteOne({ endpoint });
+  const subscribedCount = await PushSubscription.countDocuments();
+  res.json({ success: true, data: { subscribedCount } });
+});
+
+const sendTestAdminPush = asyncHandler(async (req, res) => {
+  const endpoint = String(req.body?.endpoint || '').trim();
+  const result = await sendPushToAllAdmins(
+    {
+      title: 'Icon Admin · Test Order Alert',
+      body: 'Mobile push notifications are working! New orders will alert you here.',
+      url: '/adnangalaxy/orders',
+      tag: `icon-test-${Date.now()}`,
+    },
+    endpoint ? { endpoint } : {}
+  );
+  res.json({ success: true, data: result });
+});
+
 const listSubscribers = asyncHandler(async (req, res) => {
   const subs = await Newsletter.find().sort({ createdAt: -1 });
   res.json({ success: true, count: subs.length, data: subs });
@@ -1626,6 +1697,10 @@ module.exports = {
   resolveCancelRequest,
   resolveReturnRequest,
   getAdminAlerts,
+  getPushPublicKey,
+  subscribeAdminPush,
+  unsubscribeAdminPush,
+  sendTestAdminPush,
   listSubscribers,
   deleteSubscriber,
   listAdminReviews,

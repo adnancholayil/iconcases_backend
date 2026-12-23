@@ -25,6 +25,10 @@ const {
   resolveCancelRequest,
   resolveReturnRequest,
   getAdminAlerts,
+  getPushPublicKey,
+  subscribeAdminPush,
+  unsubscribeAdminPush,
+  sendTestAdminPush,
   listSubscribers,
   deleteSubscriber,
   listAdminReviews,
@@ -64,6 +68,10 @@ router.patch('/auth/password', changeAdminPassword);
 
 router.get('/dashboard', getDashboardStats);
 router.get('/alerts', getAdminAlerts);
+router.get('/push/public-key', getPushPublicKey);
+router.post('/push/subscribe', subscribeAdminPush);
+router.delete('/push/unsubscribe', unsubscribeAdminPush);
+router.post('/push/test', sendTestAdminPush);
 
 router.get('/products', listAdminProducts);
 router.post('/products', createProduct);
