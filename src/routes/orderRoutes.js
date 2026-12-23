@@ -20,7 +20,7 @@ const trackLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-router.post('/', protect, createOrder);
+router.post('/', optionalAuth, createOrder);
 router.post('/phonepe/callback', phonepeCallback);
 router.post('/:orderNumber/confirm-payment', optionalAuth, confirmOrderPayment);
 router.get('/mine', protect, getMyOrders);
