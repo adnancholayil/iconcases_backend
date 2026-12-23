@@ -21,6 +21,7 @@ const asyncHandler = require('../utils/asyncHandler');
 const { getNormalizedPopupSlides } = require('../config/defaultPopupSlides');
 const generateToken = require('../utils/generateToken');
 const { recalcProductRating } = require('./communityController');
+const { restoreOrderStockOnce } = require('../utils/inventory');
 
 const UPLOAD_ROOT = require('../config/uploadDir');
 const UPLOAD_DIR = UPLOAD_ROOT;
@@ -185,8 +186,16 @@ const getDashboardStats = asyncHandler(async (req, res) => {
   let monthOrders = 0;
   let totalItemsSold = 0;
   let totalProductCost = 0;
+  let actualProfit = 0;
+  let estimatedProfit = 0;
   let itemsWithRealCost = 0;
   let itemsUsingEstimate = 0;
+  let productsMissingCostCount = 0;
+  allProducts.forEach((p) => {
+    if (!Number(p.costPrice) || Number(p.costPrice) <= 0) {
+      productsMissingCostCount += 1;
+    }
+  });
   let totalCodFees = 0;
   let totalDiscounts = 0;
   let onlineCount = 0;
@@ -265,6 +274,7 @@ const getDashboardStats = asyncHandler(async (req, res) => {
     }
 
     let orderCost = 0;
+    let orderHasAllRealCost = (order.items || []).length > 0;
     (order.items || []).forEach((it) => {
       const qty = Number(it.quantity) || 1;
       const lineRev = (Number(it.price) || 0) * qty;
@@ -276,7 +286,10 @@ const getDashboardStats = asyncHandler(async (req, res) => {
           ? realUnitCost
           : (Number(it.price) || 0) * (1 - defaultMarginPct / 100);
       if (realUnitCost > 0) itemsWithRealCost += qty;
-      else itemsUsingEstimate += qty;
+      else {
+        itemsUsingEstimate += qty;
+        orderHasAllRealCost = false;
+      }
       orderCost += unitCost * qty;
 
       const pid = String(it.product || it.slug || it.name);
@@ -295,6 +308,8 @@ const getDashboardStats = asyncHandler(async (req, res) => {
 
     totalProductCost += orderCost;
     const orderProfit = Math.max(0, (Number(order.subtotal) || orderTotal) - (Number(order.discountAmount) || 0) - orderCost);
+    if (orderHasAllRealCost) actualProfit += orderProfit;
+    else estimatedProfit += orderProfit;
 
     if (orderDate >= startOfToday) {
       todaySales += orderTotal;
@@ -320,7 +335,6 @@ const getDashboardStats = asyncHandler(async (req, res) => {
 
   const activeOrderCount = Math.max(0, totalOrders - cancelledCount);
   const netSalesBeforeFees = Math.max(0, totalRevenue - totalCodFees);
-  const estimatedProfit = Math.round(totalRevenue - totalProductCost - totalCodFees * 0);
   const netProfit = Math.round(Math.max(0, netSalesBeforeFees - totalProductCost));
   const profitMarginPct =
     totalRevenue > 0 ? Number(((netProfit / totalRevenue) * 100).toFixed(1)) : 0;
@@ -342,7 +356,10 @@ const getDashboardStats = asyncHandler(async (req, res) => {
       pendingRevenue: Math.round(pendingRevenue),
       totalCost: Math.round(totalProductCost),
       netProfit,
-      estimatedProfit,
+      actualProfit: Math.round(actualProfit),
+      estimatedProfit: Math.round(estimatedProfit),
+      hasMixedProfitEstimate: itemsUsingEstimate > 0,
+      productsMissingCostCount,
       profitMarginPct,
       defaultMarginPct,
       usingRealCostCount: itemsWithRealCost,
@@ -414,7 +431,7 @@ const createProduct = asyncHandler(async (req, res) => {
 
   const sku =
     body.sku?.trim().toUpperCase() ||
-    `CVR-${slug.slice(0, 3).toUpperCase()}-${Math.floor(100 + Math.random() * 899)}`;
+    `ICN-${slug.slice(0, 3).toUpperCase()}-${Math.floor(100 + Math.random() * 899)}`;
 
   const normalizeDeviceImages = (raw) => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
@@ -765,6 +782,7 @@ const updateSettings = asyncHandler(async (req, res) => {
     announcementText,
     newsletterHeadline,
     freeShippingThreshold,
+    business,
     payments,
     theme,
     heroSlides,
@@ -777,6 +795,39 @@ const updateSettings = asyncHandler(async (req, res) => {
   if (newsletterHeadline !== undefined) settings.newsletterHeadline = String(newsletterHeadline);
   if (freeShippingThreshold !== undefined) {
     settings.freeShippingThreshold = Math.max(0, Number(freeShippingThreshold) || 0);
+  }
+  if (business && typeof business === 'object') {
+    const existingBiz = settings.business || {};
+    settings.business = {
+      contactEmail:
+        business.contactEmail !== undefined
+          ? String(business.contactEmail).trim().slice(0, 120)
+          : existingBiz.contactEmail || '',
+      whatsappNumber:
+        business.whatsappNumber !== undefined
+          ? String(business.whatsappNumber).replace(/[^\d+]/g, '').slice(0, 16)
+          : existingBiz.whatsappNumber || '',
+      instagramUrl:
+        business.instagramUrl !== undefined
+          ? String(business.instagramUrl).trim().slice(0, 200)
+          : existingBiz.instagramUrl || '',
+      businessAddress:
+        business.businessAddress !== undefined
+          ? String(business.businessAddress).trim().slice(0, 300)
+          : existingBiz.businessAddress || '',
+      returnWindowDays:
+        business.returnWindowDays !== undefined
+          ? Math.max(0, Math.min(60, Math.round(Number(business.returnWindowDays) || 7)))
+          : typeof existingBiz.returnWindowDays === 'number'
+            ? existingBiz.returnWindowDays
+            : 7,
+      lowStockThreshold:
+        business.lowStockThreshold !== undefined
+          ? Math.max(1, Math.min(500, Math.round(Number(business.lowStockThreshold) || 10)))
+          : typeof existingBiz.lowStockThreshold === 'number'
+            ? existingBiz.lowStockThreshold
+            : 10,
+    };
   }
   if (payments && typeof payments === 'object') {
     const existingPayments = settings.payments || {};
@@ -833,9 +884,9 @@ const updateSettings = asyncHandler(async (req, res) => {
       headlineBottomItalic: s.headlineBottomItalic || '',
       ctaLabel: s.ctaLabel || 'Shop Now',
       ctaHref: s.ctaHref || '/shop',
-      leftImage: s.leftImage || '/images/cases/hero-case-left.svg',
-      rightImage: s.rightImage || '/images/hero-right.jpg',
-      image: s.image || '/images/cases/hero-duo.svg',
+      leftImage: s.leftImage || '/uploads/hero-sage-leather.webp',
+      rightImage: s.rightImage || '/uploads/hero-tech-flatlay.webp',
+      image: s.image || '/uploads/brand-showcase.webp',
       isActive: s.isActive !== false,
       order: s.order !== undefined ? Number(s.order) : idx + 1,
     }));
@@ -1016,8 +1067,156 @@ const updateOrderStatus = asyncHandler(async (req, res) => {
     });
   }
 
+  if (status === 'Delivered' && prevStatus !== 'Delivered' && !order.deliveredAt) {
+    order.deliveredAt = new Date();
+  }
+
   await order.save();
+
+  if (status === 'Cancelled' && prevStatus !== 'Cancelled') {
+    await restoreOrderStockOnce(order._id);
+  }
+
   res.json({ success: true, data: order });
+});
+
+// @desc    Approve or reject a customer cancellation request
+// @route   PATCH /api/admin/orders/:id/cancel-request
+// @access  Admin
+const resolveCancelRequest = asyncHandler(async (req, res) => {
+  const { decision, adminNote } = req.body || {};
+  if (!['approve', 'reject'].includes(decision)) {
+    throw new ApiError(400, 'Decision must be "approve" or "reject".');
+  }
+
+  const order = await Order.findById(req.params.id);
+  if (!order) throw new ApiError(404, 'Order not found.');
+  if (order.cancelRequest?.status !== 'requested') {
+    throw new ApiError(400, 'No pending cancellation request for this order.');
+  }
+
+  const cleanNote = String(adminNote || '').trim().slice(0, 300);
+  order.cancelRequest.status = decision === 'approve' ? 'approved' : 'rejected';
+  order.cancelRequest.adminNote = cleanNote;
+  order.cancelRequest.resolvedAt = new Date();
+
+  if (decision === 'approve') {
+    order.status = 'Cancelled';
+    order.stockReservedUntil = null;
+    order.tracking.updates.push({
+      status: 'Cancelled',
+      title: 'Cancellation Approved',
+      location: 'Icon Studio',
+      note: cleanNote || 'Order cancelled as requested. Stock restored.',
+      timestamp: new Date(),
+    });
+    await order.save();
+    await restoreOrderStockOnce(order._id);
+  } else {
+    order.tracking.updates.push({
+      status: order.status,
+      title: 'Cancellation Request Declined',
+      location: 'Icon Studio',
+      note: cleanNote || 'Your order is already being processed.',
+      timestamp: new Date(),
+    });
+    await order.save();
+  }
+
+  res.json({ success: true, data: order });
+});
+
+// @desc    Approve or reject a customer return/exchange request
+// @route   PATCH /api/admin/orders/:id/return-request
+// @access  Admin
+const resolveReturnRequest = asyncHandler(async (req, res) => {
+  const { decision, adminNote, restoreStock } = req.body || {};
+  if (!['approve', 'reject'].includes(decision)) {
+    throw new ApiError(400, 'Decision must be "approve" or "reject".');
+  }
+
+  const order = await Order.findById(req.params.id);
+  if (!order) throw new ApiError(404, 'Order not found.');
+  if (order.returnRequest?.status !== 'requested') {
+    throw new ApiError(400, 'No pending return/exchange request for this order.');
+  }
+
+  const cleanNote = String(adminNote || '').trim().slice(0, 300);
+  const label = order.returnRequest.type === 'exchange' ? 'Exchange' : 'Return';
+  order.returnRequest.status = decision === 'approve' ? 'approved' : 'rejected';
+  order.returnRequest.adminNote = cleanNote;
+  order.returnRequest.resolvedAt = new Date();
+
+  order.tracking.updates.push({
+    status: order.status,
+    title: decision === 'approve' ? `${label} Approved` : `${label} Request Declined`,
+    location: 'Icon Studio',
+    note:
+      cleanNote ||
+      (decision === 'approve'
+        ? `Our team approved your ${label.toLowerCase()} request and will coordinate pickup.`
+        : `Your ${label.toLowerCase()} request could not be approved under policy.`),
+    timestamp: new Date(),
+  });
+
+  await order.save();
+  if (decision === 'approve' && restoreStock === true) {
+    await restoreOrderStockOnce(order._id);
+  }
+
+  res.json({ success: true, data: order });
+});
+
+// @desc    Live admin alerts (recent orders, low stock, pending cancel/return requests)
+// @route   GET /api/admin/alerts
+// @access  Admin
+const getAdminAlerts = asyncHandler(async (req, res) => {
+  const settings = await SiteSettings.findOne({ key: 'default' }).lean();
+  const threshold =
+    typeof settings?.business?.lowStockThreshold === 'number'
+      ? settings.business.lowStockThreshold
+      : 10;
+
+  const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const [recentOrders, lowStockProducts, pendingCancels, pendingReturns] = await Promise.all([
+    Order.find({ createdAt: { $gte: since24h } })
+      .sort({ createdAt: -1 })
+      .limit(10)
+      .select('orderNumber totalPrice paymentMethod paymentStatus status shippingAddress.fullName createdAt')
+      .lean(),
+    Product.find({ countInStock: { $lte: threshold } })
+      .sort({ countInStock: 1 })
+      .limit(15)
+      .select('name slug sku countInStock productType')
+      .lean(),
+    Order.find({ 'cancelRequest.status': 'requested' })
+      .sort({ 'cancelRequest.requestedAt': -1 })
+      .limit(10)
+      .select('orderNumber cancelRequest shippingAddress.fullName')
+      .lean(),
+    Order.find({ 'returnRequest.status': 'requested' })
+      .sort({ 'returnRequest.requestedAt': -1 })
+      .limit(10)
+      .select('orderNumber returnRequest shippingAddress.fullName')
+      .lean(),
+  ]);
+
+  res.json({
+    success: true,
+    data: {
+      lowStockThreshold: threshold,
+      recentOrders,
+      lowStockProducts,
+      pendingCancels,
+      pendingReturns,
+      counts: {
+        newOrders: recentOrders.length,
+        lowStock: lowStockProducts.length,
+        pendingRequests: pendingCancels.length + pendingReturns.length,
+        total: lowStockProducts.length + pendingCancels.length + pendingReturns.length,
+      },
+    },
+  });
 });
 
 const listSubscribers = asyncHandler(async (req, res) => {
@@ -1423,6 +1622,9 @@ module.exports = {
   updateSettings,
   listOrders,
   updateOrderStatus,
+  resolveCancelRequest,
+  resolveReturnRequest,
+  getAdminAlerts,
   listSubscribers,
   deleteSubscriber,
   listAdminReviews,

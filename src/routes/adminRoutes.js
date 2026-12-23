@@ -22,6 +22,9 @@ const {
   updateSettings,
   listOrders,
   updateOrderStatus,
+  resolveCancelRequest,
+  resolveReturnRequest,
+  getAdminAlerts,
   listSubscribers,
   deleteSubscriber,
   listAdminReviews,
@@ -60,6 +63,7 @@ router.get('/auth/me', getAdminMe);
 router.patch('/auth/password', changeAdminPassword);
 
 router.get('/dashboard', getDashboardStats);
+router.get('/alerts', getAdminAlerts);
 
 router.get('/products', listAdminProducts);
 router.post('/products', createProduct);
@@ -81,6 +85,8 @@ router.patch('/settings', updateSettings);
 
 router.get('/orders', listOrders);
 router.patch('/orders/:id/status', updateOrderStatus);
+router.patch('/orders/:id/cancel-request', resolveCancelRequest);
+router.patch('/orders/:id/return-request', resolveReturnRequest);
 
 router.get('/subscribers', listSubscribers);
 router.delete('/subscribers/:id', deleteSubscriber);

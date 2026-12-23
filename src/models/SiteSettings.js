@@ -52,15 +52,23 @@ const siteSettingsSchema = new mongoose.Schema(
     },
     announcementText: {
       type: String,
-      default: 'Seasonal Offer — Use code ICON15 for 15% off your first mobile case.',
+      default: 'Complimentary express shipping across India on orders above ₹1,999.',
     },
     newsletterHeadline: {
       type: String,
-      default: 'Subscribe to get 15% off your first case',
+      default: 'Join the Icon dispatch for new releases and studio updates',
     },
     freeShippingThreshold: {
       type: Number,
       default: 1999,
+    },
+    business: {
+      contactEmail: { type: String, default: '', trim: true },
+      whatsappNumber: { type: String, default: '', trim: true },
+      instagramUrl: { type: String, default: '', trim: true },
+      businessAddress: { type: String, default: '', trim: true },
+      returnWindowDays: { type: Number, default: 7, min: 0, max: 60 },
+      lowStockThreshold: { type: Number, default: 10, min: 1, max: 500 },
     },
     payments: {
       codEnabled: { type: Boolean, default: true },
@@ -94,7 +102,7 @@ const siteSettingsSchema = new mongoose.Schema(
           'Hand-finished Italian leather and 600D aramid protection engineered for flagship devices.',
         trim: true,
       },
-      image: { type: String, default: '/uploads/f8f97e0a.webp', trim: true },
+      image: { type: String, default: '/uploads/brand-showcase.webp', trim: true },
       ctaLabel: { type: String, default: 'Explore Cases', trim: true },
       ctaHref: { type: String, default: '/shop', trim: true },
       delaySeconds: { type: Number, default: 2 },

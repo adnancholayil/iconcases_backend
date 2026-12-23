@@ -71,12 +71,12 @@ const orderSchema = new mongoose.Schema(
         'Card',
         'Express Pay',
       ],
-      default: 'UPI / QR (Free)',
+      default: 'PhonePe / Net Banking',
     },
     paymentGateway: {
       type: String,
       enum: ['phonepe', 'upi_direct', 'cod', 'legacy'],
-      default: 'upi_direct',
+      default: 'phonepe',
     },
     paymentStatus: {
       type: String,
@@ -87,6 +87,79 @@ const orderSchema = new mongoose.Schema(
       type: String,
       default: '',
       trim: true,
+    },
+    phonepeTxnId: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    phonepeStatus: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    paymentEventIds: {
+      type: [String],
+      default: [],
+    },
+    lastPaymentCheckAt: {
+      type: Date,
+      default: null,
+    },
+    stockDeducted: {
+      type: Boolean,
+      default: false,
+    },
+    stockRestored: {
+      type: Boolean,
+      default: false,
+    },
+    stockReservedUntil: {
+      type: Date,
+      default: null,
+    },
+    cartCleared: {
+      type: Boolean,
+      default: false,
+    },
+    deliveredAt: {
+      type: Date,
+      default: null,
+    },
+    idempotencyKey: {
+      type: String,
+      default: null,
+      index: true,
+      sparse: true,
+    },
+    cancelRequest: {
+      status: {
+        type: String,
+        enum: ['none', 'requested', 'approved', 'rejected'],
+        default: 'none',
+      },
+      reason: { type: String, default: '', trim: true },
+      note: { type: String, default: '', trim: true },
+      adminNote: { type: String, default: '', trim: true },
+      requestedAt: { type: Date, default: null },
+      resolvedAt: { type: Date, default: null },
+    },
+    returnRequest: {
+      status: {
+        type: String,
+        enum: ['none', 'requested', 'approved', 'rejected'],
+        default: 'none',
+      },
+      type: {
+        type: String,
+        enum: ['return', 'exchange'],
+        default: 'return',
+      },
+      reason: { type: String, default: '', trim: true },
+      note: { type: String, default: '', trim: true },
+      adminNote: { type: String, default: '', trim: true },
+      requestedAt: { type: Date, default: null },
+      resolvedAt: { type: Date, default: null },
     },
     subtotal: { type: Number, required: true },
     discountCode: { type: String, default: null },

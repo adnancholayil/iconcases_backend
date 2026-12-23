@@ -72,6 +72,15 @@ const addToCart = asyncHandler(async (req, res) => {
       )
     : product.variants?.[0] || null;
 
+  const variantStock =
+    matchedVariant && typeof matchedVariant.countInStock === 'number'
+      ? Math.min(product.countInStock, matchedVariant.countInStock)
+      : product.countInStock;
+
+  if (variantStock < 1) {
+    throw new ApiError(400, `${product.name} (${matchedVariant?.name || 'selected color'}) is currently out of stock.`);
+  }
+
   const basePrice =
     matchedVariant && matchedVariant.price !== null && matchedVariant.price !== undefined
       ? matchedVariant.price
@@ -106,10 +115,11 @@ const addToCart = asyncHandler(async (req, res) => {
   );
 
   if (existingIndex >= 0) {
-    cart.items[existingIndex].quantity = Math.min(
-      product.countInStock,
-      cart.items[existingIndex].quantity + qty
-    );
+    const nextQty = cart.items[existingIndex].quantity + qty;
+    if (nextQty > variantStock) {
+      throw new ApiError(400, `Only ${variantStock} unit(s) available in stock.`);
+    }
+    cart.items[existingIndex].quantity = nextQty;
     cart.items[existingIndex].price = unitPrice;
     cart.items[existingIndex].image = effectiveImage;
     cart.items[existingIndex].compareAtPrice = product.compareAtPrice;
@@ -125,7 +135,7 @@ const addToCart = asyncHandler(async (req, res) => {
       deviceModel,
       colorName: effectiveColor,
       purchaseOption,
-      quantity: Math.min(product.countInStock, qty),
+      quantity: Math.min(variantStock, qty),
     });
   }
 
@@ -162,6 +172,30 @@ const updateCartItem = asyncHandler(async (req, res) => {
   if (qty <= 0) {
     cart.items.splice(index, 1);
   } else {
+    const product = await Product.findById(productId).select('name countInStock variants').lean();
+    if (!product) {
+      cart.items.splice(index, 1);
+      await cart.save();
+      throw new ApiError(404, 'This product is no longer available.');
+    }
+    const targetItem = cart.items[index];
+    const matchedVariant = targetItem.colorName
+      ? (product.variants || []).find(
+          (v) => v.name.toLowerCase() === String(targetItem.colorName).toLowerCase()
+        )
+      : null;
+    const maxStock =
+      matchedVariant && typeof matchedVariant.countInStock === 'number'
+        ? Math.min(product.countInStock, matchedVariant.countInStock)
+        : product.countInStock;
+    if (qty > maxStock) {
+      throw new ApiError(
+        400,
+        maxStock <= 0
+          ? `${product.name} is currently out of stock.`
+          : `Only ${maxStock} unit(s) of ${product.name} available.`
+      );
+    }
     cart.items[index].quantity = Math.min(20, qty);
   }
 

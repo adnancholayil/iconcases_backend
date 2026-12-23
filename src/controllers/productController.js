@@ -10,6 +10,8 @@ const getProducts = asyncHandler(async (req, res) => {
     category,
     collection,
     productType,
+    device,
+    slugs,
     search,
     bestSeller,
     newArrival,
@@ -21,10 +23,26 @@ const getProducts = asyncHandler(async (req, res) => {
 
   const filter = {};
 
+  if (slugs && String(slugs).trim()) {
+    const slugList = String(slugs)
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+      .slice(0, 50);
+    if (slugList.length > 0) {
+      filter.slug = { $in: slugList };
+    }
+  }
+
   if (productType === 'accessory') {
     filter.productType = 'accessory';
   } else if (productType === 'case') {
     filter.productType = { $ne: 'accessory' };
+  }
+
+  if (device && device !== 'all') {
+    const safeDev = String(device).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    filter.compatibility = { $regex: `^${safeDev}$`, $options: 'i' };
   }
 
   if (category && category !== 'all') {
@@ -117,4 +135,21 @@ const getProductBySlug = asyncHandler(async (req, res) => {
   });
 });
 
-module.exports = { getProducts, getProductBySlug };
+// @desc    Get all distinct supported phone device models across catalog
+// @route   GET /api/products/devices
+// @access  Public
+const getSupportedDevices = asyncHandler(async (req, res) => {
+  const filter = {};
+  if (req.query.productType === 'case') {
+    filter.productType = { $ne: 'accessory' };
+  } else if (req.query.productType === 'accessory') {
+    filter.productType = 'accessory';
+  }
+  const values = await Product.distinct('compatibility', filter);
+  const cleaned = [...new Set(values.map((v) => String(v || '').trim()).filter(Boolean))].sort(
+    (a, b) => a.localeCompare(b)
+  );
+  res.json({ success: true, count: cleaned.length, data: cleaned });
+});
+
+module.exports = { getProducts, getProductBySlug, getSupportedDevices };

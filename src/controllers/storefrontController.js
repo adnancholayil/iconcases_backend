@@ -20,8 +20,27 @@ const getStorefrontConfig = asyncHandler(async (req, res) => {
       announcementEnabled: Boolean(settings?.announcementEnabled),
       announcementText: settings?.announcementText || '',
       newsletterHeadline:
-        settings?.newsletterHeadline || 'Subscribe to get 15% off your first case',
+        settings?.newsletterHeadline ||
+        'Join the Icon dispatch for new releases and studio updates',
       freeShippingThreshold: settings?.freeShippingThreshold ?? 1999,
+      business: {
+        contactEmail:
+          settings?.business?.contactEmail || process.env.CONTACT_EMAIL || '',
+        whatsappNumber:
+          settings?.business?.whatsappNumber || process.env.WHATSAPP_NUMBER || '',
+        instagramUrl:
+          settings?.business?.instagramUrl || process.env.INSTAGRAM_URL || '',
+        businessAddress:
+          settings?.business?.businessAddress || process.env.BUSINESS_ADDRESS || '',
+        returnWindowDays:
+          typeof settings?.business?.returnWindowDays === 'number'
+            ? settings.business.returnWindowDays
+            : 7,
+        lowStockThreshold:
+          typeof settings?.business?.lowStockThreshold === 'number'
+            ? settings.business.lowStockThreshold
+            : 10,
+      },
       payments: {
         codEnabled: settings?.payments?.codEnabled !== false,
         codFee:

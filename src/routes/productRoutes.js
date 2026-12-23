@@ -1,6 +1,10 @@
 const express = require('express');
 const rateLimit = require('express-rate-limit');
-const { getProducts, getProductBySlug } = require('../controllers/productController');
+const {
+  getProducts,
+  getProductBySlug,
+  getSupportedDevices,
+} = require('../controllers/productController');
 const {
   getProductReviews,
   createProductReview,
@@ -21,6 +25,7 @@ const reviewUploadLimiter = rateLimit({
 });
 
 router.get('/', getProducts);
+router.get('/devices', getSupportedDevices);
 router.post(
   '/:slug/reviews/media',
   reviewUploadLimiter,

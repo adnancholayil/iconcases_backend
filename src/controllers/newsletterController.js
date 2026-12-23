@@ -24,7 +24,7 @@ const subscribe = asyncHandler(async (req, res) => {
   await Newsletter.create({ email: normalized });
   res.status(201).json({
     success: true,
-    message: 'Welcome to Icon. Check your inbox for 15% off your first case.',
+    message: 'Welcome to Icon. You are subscribed to new releases and studio updates.',
   });
 });
 
