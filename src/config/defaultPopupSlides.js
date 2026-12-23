@@ -5,7 +5,7 @@ const DEFAULT_POPUP_SLIDES = [
     title: 'Atelier Series — Everyday Carry',
     subtitle:
       'Hand-finished Italian leather and N52 MagSafe protection engineered for flagship devices.',
-    image: '/uploads/f8f97e0a.webp',
+    image: '/uploads/brand-showcase.webp',
     ctaLabel: 'Explore Cases',
     ctaHref: '/shop',
     isActive: true,
@@ -17,7 +17,7 @@ const DEFAULT_POPUP_SLIDES = [
     title: 'Watches, Rings & Studio Audio',
     subtitle:
       'Icon Chrono S1, titanium smart rings, ANC earbuds, and slim MagSafe power built for daily carry.',
-    image: '/uploads/38734de8.webp',
+    image: '/uploads/ad-accessories.webp',
     ctaLabel: 'Shop Accessories',
     ctaHref: '/accessories',
     isActive: true,
@@ -29,7 +29,7 @@ const DEFAULT_POPUP_SLIDES = [
     title: '600D Aramid & Everyday Armor',
     subtitle:
       '0.95 mm aerospace weave paired with precision camera protection and clean magnetic lock.',
-    image: '/uploads/113d0fd8.webp',
+    image: '/uploads/hero-aramid-macro.webp',
     ctaLabel: 'View Armor Series',
     ctaHref: '/collections/armor',
     isActive: true,
