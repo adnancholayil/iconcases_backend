@@ -199,6 +199,17 @@ const createProduct = asyncHandler(async (req, res) => {
     body.sku?.trim().toUpperCase() ||
     `CVR-${slug.slice(0, 3).toUpperCase()}-${Math.floor(100 + Math.random() * 899)}`;
 
+  const normalizeDeviceImages = (raw) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out = {};
+    Object.entries(raw).forEach(([model, url]) => {
+      const k = String(model || '').trim();
+      const v = String(url || '').trim();
+      if (k && v) out[k] = v;
+    });
+    return out;
+  };
+
   const normalizeVariants = (raw) => {
     if (!Array.isArray(raw)) return [];
     return raw
@@ -211,21 +222,11 @@ const createProduct = asyncHandler(async (req, res) => {
           colorHex: /^#[0-9a-fA-F]{3,8}$/.test(String(v.colorHex || '')) ? v.colorHex : '#123123',
           image: mainImg,
           gallery: cleanGallery.length > 0 ? cleanGallery : [mainImg],
+          deviceImages: normalizeDeviceImages(v.deviceImages),
           price: v.price !== '' && v.price !== null && v.price !== undefined ? Number(v.price) : null,
           countInStock: Number(v.countInStock) >= 0 ? Number(v.countInStock) : 25,
         };
       });
-  };
-
-  const normalizeDeviceImages = (raw) => {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-    const out = {};
-    Object.entries(raw).forEach(([model, url]) => {
-      const k = String(model || '').trim();
-      const v = String(url || '').trim();
-      if (k && v) out[k] = v;
-    });
-    return out;
   };
 
   const variants = normalizeVariants(body.variants);
@@ -358,6 +359,16 @@ const updateProduct = asyncHandler(async (req, res) => {
     product.gallery = [body.image];
   }
   if (Array.isArray(body.variants)) {
+    const cleanMap = (raw) => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+      const out = {};
+      Object.entries(raw).forEach(([model, url]) => {
+        const k = String(model || '').trim();
+        const v = String(url || '').trim();
+        if (k && v) out[k] = v;
+      });
+      return out;
+    };
     product.variants = body.variants
       .filter((v) => v && v.name && v.name.trim() && (v.image || (v.gallery && v.gallery[0])))
       .map((v) => {
@@ -368,10 +379,12 @@ const updateProduct = asyncHandler(async (req, res) => {
           colorHex: /^#[0-9a-fA-F]{3,8}$/.test(String(v.colorHex || '')) ? v.colorHex : '#123123',
           image: mainImg,
           gallery: cleanGallery.length > 0 ? cleanGallery : [mainImg],
+          deviceImages: cleanMap(v.deviceImages),
           price: v.price !== '' && v.price !== null && v.price !== undefined ? Number(v.price) : null,
           countInStock: Number(v.countInStock) >= 0 ? Number(v.countInStock) : 25,
         };
       });
+    product.markModified('variants');
   }
 
   await product.save();

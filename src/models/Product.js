@@ -15,6 +15,7 @@ const variantSchema = new mongoose.Schema(
     colorHex: { type: String, default: '#123123' },
     image: { type: String, required: true },
     gallery: { type: [String], default: [] },
+    deviceImages: { type: mongoose.Schema.Types.Mixed, default: {} },
     price: { type: Number, default: null },
     countInStock: { type: Number, default: 25 },
   },
