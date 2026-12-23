@@ -18,6 +18,7 @@ const Review = require('../models/Review');
 const SocialMedia = require('../models/SocialMedia');
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
+const { getNormalizedPopupSlides } = require('../config/defaultPopupSlides');
 const generateToken = require('../utils/generateToken');
 const { recalcProductRating } = require('./communityController');
 
@@ -489,7 +490,12 @@ const getSettings = asyncHandler(async (req, res) => {
   if (!settings) {
     settings = await SiteSettings.create({ key: 'default' });
   }
-  res.json({ success: true, data: settings });
+  const data = settings.toObject();
+  data.promoPopup = {
+    ...(data.promoPopup || {}),
+    slides: getNormalizedPopupSlides(data.promoPopup),
+  };
+  res.json({ success: true, data });
 });
 
 const updateSettings = asyncHandler(async (req, res) => {
@@ -581,35 +587,62 @@ const updateSettings = asyncHandler(async (req, res) => {
   }
   if (promoPopup && typeof promoPopup === 'object') {
     const existing = settings.promoPopup || {};
+    const incomingSlides = Array.isArray(promoPopup.slides)
+      ? promoPopup.slides
+          .slice(0, 5)
+          .filter((s) => s && typeof s === 'object')
+          .map((s, idx) => ({
+            id: String(s.id || `popup-slide-${Date.now()}-${idx + 1}`).slice(0, 64),
+            eyebrow: String(s.eyebrow || '').trim().slice(0, 60),
+            title: String(s.title || 'Featured Collection').trim().slice(0, 120),
+            subtitle: String(s.subtitle || '').trim().slice(0, 280),
+            image: String(s.image || '/uploads/f8f97e0a.webp').trim(),
+            ctaLabel: String(s.ctaLabel || 'Explore').trim().slice(0, 40),
+            ctaHref: String(s.ctaHref || '/shop').trim() || '/shop',
+            isActive: s.isActive !== false,
+            order: idx + 1,
+          }))
+      : getNormalizedPopupSlides(existing);
+
+    const lead = incomingSlides.find((s) => s.isActive !== false) || incomingSlides[0];
+
     settings.promoPopup = {
       enabled:
         promoPopup.enabled !== undefined
           ? Boolean(promoPopup.enabled)
           : Boolean(existing.enabled),
       eyebrow:
-        promoPopup.eyebrow !== undefined
-          ? String(promoPopup.eyebrow).trim().slice(0, 60)
-          : existing.eyebrow || 'NEW SEASON',
+        lead?.eyebrow !== undefined
+          ? lead.eyebrow
+          : promoPopup.eyebrow !== undefined
+            ? String(promoPopup.eyebrow).trim().slice(0, 60)
+            : existing.eyebrow || 'NEW SEASON',
       title:
-        promoPopup.title !== undefined
+        lead?.title ||
+        (promoPopup.title !== undefined
           ? String(promoPopup.title).trim().slice(0, 120)
-          : existing.title || 'Atelier Series — Everyday Carry',
+          : existing.title || 'Atelier Series — Everyday Carry'),
       subtitle:
-        promoPopup.subtitle !== undefined
-          ? String(promoPopup.subtitle).trim().slice(0, 280)
-          : existing.subtitle || '',
+        lead?.subtitle !== undefined
+          ? lead.subtitle
+          : promoPopup.subtitle !== undefined
+            ? String(promoPopup.subtitle).trim().slice(0, 280)
+            : existing.subtitle || '',
       image:
-        promoPopup.image !== undefined
+        lead?.image ||
+        (promoPopup.image !== undefined
           ? String(promoPopup.image).trim()
-          : existing.image || '/images/real/atelier-sage-3.webp',
+          : existing.image || '/uploads/f8f97e0a.webp'),
       ctaLabel:
-        promoPopup.ctaLabel !== undefined
+        lead?.ctaLabel ||
+        (promoPopup.ctaLabel !== undefined
           ? String(promoPopup.ctaLabel).trim().slice(0, 40)
-          : existing.ctaLabel || 'Explore Cases',
+          : existing.ctaLabel || 'Explore Cases'),
       ctaHref:
-        promoPopup.ctaHref !== undefined
+        lead?.ctaHref ||
+        (promoPopup.ctaHref !== undefined
           ? String(promoPopup.ctaHref).trim() || '/shop'
-          : existing.ctaHref || '/shop',
+          : existing.ctaHref || '/shop'),
       delaySeconds:
         promoPopup.delaySeconds !== undefined
           ? Math.max(0, Math.min(30, Number(promoPopup.delaySeconds) || 0))
@@ -621,6 +654,7 @@ const updateSettings = asyncHandler(async (req, res) => {
           ? promoPopup.frequency
           : existing.frequency || 'session',
       updatedStamp: String(Date.now()),
+      slides: incomingSlides,
     };
   }
 

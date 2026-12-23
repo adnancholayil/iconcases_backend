@@ -19,6 +19,21 @@ const heroSlideSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const promoPopupSlideSchema = new mongoose.Schema(
+  {
+    id: { type: String, required: true },
+    eyebrow: { type: String, default: 'NEW SEASON', trim: true },
+    title: { type: String, required: true, trim: true },
+    subtitle: { type: String, default: '', trim: true },
+    image: { type: String, default: '/uploads/f8f97e0a.webp', trim: true },
+    ctaLabel: { type: String, default: 'Explore', trim: true },
+    ctaHref: { type: String, default: '/shop', trim: true },
+    isActive: { type: Boolean, default: true },
+    order: { type: Number, default: 0 },
+  },
+  { _id: false }
+);
+
 const siteSettingsSchema = new mongoose.Schema(
   {
     key: {
@@ -79,12 +94,13 @@ const siteSettingsSchema = new mongoose.Schema(
           'Hand-finished Italian leather and 600D aramid protection engineered for flagship devices.',
         trim: true,
       },
-      image: { type: String, default: '/images/real/atelier-sage-3.webp', trim: true },
+      image: { type: String, default: '/uploads/f8f97e0a.webp', trim: true },
       ctaLabel: { type: String, default: 'Explore Cases', trim: true },
       ctaHref: { type: String, default: '/shop', trim: true },
       delaySeconds: { type: Number, default: 2 },
       frequency: { type: String, enum: ['session', 'always'], default: 'session' },
       updatedStamp: { type: String, default: '' },
+      slides: { type: [promoPopupSlideSchema], default: [] },
     },
   },
   { timestamps: true }

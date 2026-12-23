@@ -2,6 +2,7 @@ const SiteSettings = require('../models/SiteSettings');
 const Offer = require('../models/Offer');
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
+const { getNormalizedPopupSlides } = require('../config/defaultPopupSlides');
 
 // @desc    Public storefront configuration (theme, brand, announcement, active hero slides)
 // @route   GET /api/storefront/config
@@ -43,23 +44,30 @@ const getStorefrontConfig = asyncHandler(async (req, res) => {
         bestBadge: '#789278',
       },
       heroSlides: activeSlides,
-      promoPopup: {
-        enabled: Boolean(settings?.promoPopup?.enabled),
-        eyebrow: settings?.promoPopup?.eyebrow || 'NEW SEASON',
-        title: settings?.promoPopup?.title || 'Atelier Series — Everyday Carry',
-        subtitle:
-          settings?.promoPopup?.subtitle ||
-          'Hand-finished Italian leather and 600D aramid protection engineered for flagship devices.',
-        image: settings?.promoPopup?.image || '/images/real/atelier-sage-3.webp',
-        ctaLabel: settings?.promoPopup?.ctaLabel || 'Explore Cases',
-        ctaHref: settings?.promoPopup?.ctaHref || '/shop',
-        delaySeconds:
-          typeof settings?.promoPopup?.delaySeconds === 'number'
-            ? settings.promoPopup.delaySeconds
-            : 2,
-        frequency: settings?.promoPopup?.frequency === 'always' ? 'always' : 'session',
-        updatedStamp: settings?.promoPopup?.updatedStamp || '',
-      },
+      promoPopup: (() => {
+        const allSlides = getNormalizedPopupSlides(settings?.promoPopup);
+        const activePopupSlides = allSlides.filter((s) => s.isActive !== false);
+        const lead = activePopupSlides[0] || allSlides[0];
+        return {
+          enabled: Boolean(settings?.promoPopup?.enabled),
+          eyebrow: lead?.eyebrow || settings?.promoPopup?.eyebrow || 'NEW SEASON',
+          title: lead?.title || settings?.promoPopup?.title || 'Atelier Series — Everyday Carry',
+          subtitle:
+            lead?.subtitle ||
+            settings?.promoPopup?.subtitle ||
+            'Hand-finished Italian leather and N52 MagSafe protection engineered for flagship devices.',
+          image: lead?.image || settings?.promoPopup?.image || '/uploads/f8f97e0a.webp',
+          ctaLabel: lead?.ctaLabel || settings?.promoPopup?.ctaLabel || 'Explore Cases',
+          ctaHref: lead?.ctaHref || settings?.promoPopup?.ctaHref || '/shop',
+          delaySeconds:
+            typeof settings?.promoPopup?.delaySeconds === 'number'
+              ? settings.promoPopup.delaySeconds
+              : 2,
+          frequency: settings?.promoPopup?.frequency === 'always' ? 'always' : 'session',
+          updatedStamp: settings?.promoPopup?.updatedStamp || '',
+          slides: activePopupSlides,
+        };
+      })(),
     },
   });
 });
