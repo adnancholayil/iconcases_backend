@@ -123,13 +123,20 @@ const changeAdminPassword = asyncHandler(async (req, res) => {
 // ============ DASHBOARD ============
 
 const getDashboardStats = asyncHandler(async (req, res) => {
+  const marginParam = Number(req.query.margin);
+  const defaultMarginPct =
+    Number.isFinite(marginParam) && marginParam >= 0 && marginParam <= 95
+      ? marginParam
+      : 45;
+
   const [
     totalProducts,
     totalCategories,
     totalOrders,
     activeOffers,
     totalSubscribers,
-    revenueAgg,
+    allOrders,
+    allProducts,
     recentOrders,
     lowStockProducts,
   ] = await Promise.all([
@@ -138,31 +145,241 @@ const getDashboardStats = asyncHandler(async (req, res) => {
     Order.countDocuments(),
     Offer.countDocuments({ isActive: true }),
     Newsletter.countDocuments(),
-    Order.aggregate([
-      { $group: { _id: null, total: { $sum: '$totalPrice' }, avg: { $avg: '$totalPrice' } } },
-    ]),
-    Order.find().sort({ createdAt: -1 }).limit(6),
+    Order.find()
+      .sort({ createdAt: -1 })
+      .select('orderNumber status paymentStatus paymentMethod paymentGateway totalPrice subtotal discountAmount shippingPrice codFee items createdAt shippingAddress')
+      .lean(),
+    Product.find()
+      .select('name slug sku price costPrice countInStock image productType')
+      .lean(),
+    Order.find().sort({ createdAt: -1 }).limit(6).lean(),
     Product.find({ countInStock: { $lte: 40 } })
       .sort({ countInStock: 1 })
       .limit(5)
-      .select('name slug sku countInStock image price'),
+      .select('name slug sku countInStock image price')
+      .lean(),
   ]);
 
-  const statusCounts = await Order.aggregate([
-    { $group: { _id: '$status', count: { $sum: 1 } } },
-  ]);
+  const costByProductId = {};
+  allProducts.forEach((p) => {
+    costByProductId[String(p._id)] = Number(p.costPrice) || 0;
+  });
+
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const startOf7Days = new Date(startOfToday);
+  startOf7Days.setDate(startOf7Days.getDate() - 6);
+  const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+
+  let totalRevenue = 0;
+  let paidRevenue = 0;
+  let pendingRevenue = 0;
+  let cancelledCount = 0;
+  let cancelledValue = 0;
+  let deliveredCount = 0;
+  let todaySales = 0;
+  let todayOrders = 0;
+  let weekSales = 0;
+  let weekOrders = 0;
+  let monthSales = 0;
+  let monthOrders = 0;
+  let totalItemsSold = 0;
+  let totalProductCost = 0;
+  let itemsWithRealCost = 0;
+  let itemsUsingEstimate = 0;
+  let totalCodFees = 0;
+  let totalDiscounts = 0;
+  let onlineCount = 0;
+  let onlineValue = 0;
+  let codCount = 0;
+  let codValue = 0;
+
+  const statusMap = {
+    Confirmed: 0,
+    Shipped: 0,
+    'Out for Delivery': 0,
+    Delivered: 0,
+    Cancelled: 0,
+  };
+
+  const productPerf = {};
+  const dailyBuckets = [];
+  for (let i = 6; i >= 0; i -= 1) {
+    const d = new Date(startOfToday);
+    d.setDate(d.getDate() - i);
+    const key = d.toISOString().slice(0, 10);
+    dailyBuckets.push({
+      date: key,
+      label: d.toLocaleDateString('en-IN', { weekday: 'short' }),
+      dayNum: d.getDate(),
+      sales: 0,
+      orders: 0,
+      profit: 0,
+    });
+  }
+  const bucketMap = Object.fromEntries(dailyBuckets.map((b) => [b.date, b]));
+
+  allOrders.forEach((order) => {
+    const rawStatus =
+      order.status === 'Processing'
+        ? 'Confirmed'
+        : order.status === 'Packed'
+          ? 'Shipped'
+          : order.status;
+    if (statusMap[rawStatus] !== undefined) {
+      statusMap[rawStatus] += 1;
+    }
+
+    const orderTotal = Number(order.totalPrice) || 0;
+    const orderDate = new Date(order.createdAt);
+
+    if (order.status === 'Cancelled') {
+      cancelledCount += 1;
+      cancelledValue += orderTotal;
+      return;
+    }
+
+    if (order.status === 'Delivered') {
+      deliveredCount += 1;
+    }
+
+    totalRevenue += orderTotal;
+    totalCodFees += Number(order.codFee) || 0;
+    totalDiscounts += Number(order.discountAmount) || 0;
+
+    if (order.paymentStatus === 'Paid') {
+      paidRevenue += orderTotal;
+    } else {
+      pendingRevenue += orderTotal;
+    }
+
+    const isCod =
+      order.paymentGateway === 'cod' ||
+      String(order.paymentMethod || '').toLowerCase().includes('cash');
+    if (isCod) {
+      codCount += 1;
+      codValue += orderTotal;
+    } else {
+      onlineCount += 1;
+      onlineValue += orderTotal;
+    }
+
+    let orderCost = 0;
+    (order.items || []).forEach((it) => {
+      const qty = Number(it.quantity) || 1;
+      const lineRev = (Number(it.price) || 0) * qty;
+      totalItemsSold += qty;
+
+      const realUnitCost = costByProductId[String(it.product)] || 0;
+      const unitCost =
+        realUnitCost > 0
+          ? realUnitCost
+          : (Number(it.price) || 0) * (1 - defaultMarginPct / 100);
+      if (realUnitCost > 0) itemsWithRealCost += qty;
+      else itemsUsingEstimate += qty;
+      orderCost += unitCost * qty;
+
+      const pid = String(it.product || it.slug || it.name);
+      if (!productPerf[pid]) {
+        productPerf[pid] = {
+          name: it.name,
+          slug: it.slug || '',
+          image: it.image || '',
+          qty: 0,
+          revenue: 0,
+        };
+      }
+      productPerf[pid].qty += qty;
+      productPerf[pid].revenue += lineRev;
+    });
+
+    totalProductCost += orderCost;
+    const orderProfit = Math.max(0, (Number(order.subtotal) || orderTotal) - (Number(order.discountAmount) || 0) - orderCost);
+
+    if (orderDate >= startOfToday) {
+      todaySales += orderTotal;
+      todayOrders += 1;
+    }
+    if (orderDate >= startOf7Days) {
+      weekSales += orderTotal;
+      weekOrders += 1;
+      const dayKey = new Date(orderDate.getFullYear(), orderDate.getMonth(), orderDate.getDate())
+        .toISOString()
+        .slice(0, 10);
+      if (bucketMap[dayKey]) {
+        bucketMap[dayKey].sales += orderTotal;
+        bucketMap[dayKey].orders += 1;
+        bucketMap[dayKey].profit += orderProfit;
+      }
+    }
+    if (orderDate >= startOfMonth) {
+      monthSales += orderTotal;
+      monthOrders += 1;
+    }
+  });
+
+  const activeOrderCount = Math.max(0, totalOrders - cancelledCount);
+  const netSalesBeforeFees = Math.max(0, totalRevenue - totalCodFees);
+  const estimatedProfit = Math.round(totalRevenue - totalProductCost - totalCodFees * 0);
+  const netProfit = Math.round(Math.max(0, netSalesBeforeFees - totalProductCost));
+  const profitMarginPct =
+    totalRevenue > 0 ? Number(((netProfit / totalRevenue) * 100).toFixed(1)) : 0;
+
+  const topProducts = Object.values(productPerf)
+    .sort((a, b) => b.revenue - a.revenue)
+    .slice(0, 5);
+
+  const inventoryValue = allProducts.reduce(
+    (sum, p) => sum + (Number(p.price) || 0) * Math.max(0, Number(p.countInStock) || 0),
+    0
+  );
 
   res.json({
     success: true,
     data: {
-      totalRevenue: Number((revenueAgg[0]?.total || 0).toFixed(2)),
-      avgOrderValue: Number((revenueAgg[0]?.avg || 0).toFixed(2)),
+      totalRevenue: Math.round(totalRevenue),
+      paidRevenue: Math.round(paidRevenue),
+      pendingRevenue: Math.round(pendingRevenue),
+      totalCost: Math.round(totalProductCost),
+      netProfit,
+      estimatedProfit,
+      profitMarginPct,
+      defaultMarginPct,
+      usingRealCostCount: itemsWithRealCost,
+      usingEstimateCount: itemsUsingEstimate,
+      totalDiscounts: Math.round(totalDiscounts),
+      totalCodFees: Math.round(totalCodFees),
+      avgOrderValue: activeOrderCount > 0 ? Math.round(totalRevenue / activeOrderCount) : 0,
+      todaySales: Math.round(todaySales),
+      todayOrders,
+      weekSales: Math.round(weekSales),
+      weekOrders,
+      monthSales: Math.round(monthSales),
+      monthOrders,
+      totalItemsSold,
+      inventoryValue: Math.round(inventoryValue),
       totalOrders,
+      activeOrderCount,
+      deliveredCount,
+      cancelledCount,
+      cancelledValue: Math.round(cancelledValue),
       totalProducts,
       totalCategories,
       activeOffers,
       totalSubscribers,
-      statusCounts,
+      paymentSplit: {
+        onlineCount,
+        onlineValue: Math.round(onlineValue),
+        codCount,
+        codValue: Math.round(codValue),
+      },
+      statusCounts: Object.entries(statusMap).map(([_id, count]) => ({ _id, count })),
+      dailySales: dailyBuckets.map((b) => ({
+        ...b,
+        sales: Math.round(b.sales),
+        profit: Math.round(b.profit),
+      })),
+      topProducts,
       recentOrders,
       lowStockProducts,
     },
@@ -244,6 +461,7 @@ const createProduct = asyncHandler(async (req, res) => {
     collectionRef: col?._id || undefined,
     collectionSlug,
     price: Number(body.price),
+    costPrice: Math.max(0, Number(body.costPrice) || 0),
     compareAtPrice:
       body.compareAtPrice !== '' && body.compareAtPrice !== null && body.compareAtPrice !== undefined
         ? Number(body.compareAtPrice)
@@ -316,6 +534,7 @@ const updateProduct = asyncHandler(async (req, res) => {
     product.collectionRef = col?._id || product.collectionRef;
   }
   if (body.price !== undefined) product.price = Number(body.price);
+  if (body.costPrice !== undefined) product.costPrice = Math.max(0, Number(body.costPrice) || 0);
   if (body.compareAtPrice !== undefined) {
     product.compareAtPrice =
       body.compareAtPrice === '' || body.compareAtPrice === null

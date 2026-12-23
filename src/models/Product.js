@@ -68,6 +68,11 @@ const productSchema = new mongoose.Schema(
       required: [true, 'Product price is required'],
       min: 0,
     },
+    costPrice: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
     compareAtPrice: {
       type: Number,
       default: null,
