@@ -63,7 +63,7 @@ const COLLECTIONS = [
 const CASES = [
   {
     name: 'Atelier Sage Leather Case',
-    slug: 'atelier-sage-leather',
+    slug: 'sage-leather',
     sku: 'CVR-LTH-101',
     productType: 'case',
     category: 'Leather',
@@ -128,7 +128,7 @@ const CASES = [
   },
   {
     name: 'Forest Ombre MagSafe Case',
-    slug: 'forest-ombre-magsafe',
+    slug: 'forest-ombre',
     sku: 'CVR-MAG-202',
     productType: 'case',
     category: 'MagSafe',
@@ -243,7 +243,7 @@ const CASES = [
   },
   {
     name: 'Frosted Mint Clear Case',
-    slug: 'frosted-mint-clear',
+    slug: 'frosted-mint',
     sku: 'CVR-CLR-404',
     productType: 'case',
     category: 'Clear',
@@ -300,7 +300,7 @@ const CASES = [
   },
   {
     name: 'Botanical Bio-Flex Case',
-    slug: 'botanical-bio-flex',
+    slug: 'botanical-bio',
     sku: 'CVR-BIO-505',
     productType: 'case',
     category: 'Bio-Flex',
@@ -360,7 +360,7 @@ const CASES = [
 const ACCESSORIES = [
   {
     name: 'Icon Chrono S1 Smart Watch',
-    slug: 'icon-chrono-s1',
+    slug: 'chrono-s1',
     sku: 'ACC-WTC-101',
     productType: 'accessory',
     category: 'Smart Watches',
@@ -415,7 +415,7 @@ const ACCESSORIES = [
   },
   {
     name: 'Aero Titanium Smart Ring',
-    slug: 'aero-smart-ring',
+    slug: 'aero-ring',
     sku: 'ACC-RNG-202',
     productType: 'accessory',
     category: 'Smart Rings',
@@ -518,7 +518,7 @@ const ACCESSORIES = [
   },
   {
     name: 'Studio ANC Wireless Earbuds',
-    slug: 'studio-anc-earbuds',
+    slug: 'studio-anc',
     sku: 'ACC-AUD-404',
     productType: 'accessory',
     category: 'Audio',
@@ -566,7 +566,7 @@ const ACCESSORIES = [
   },
   {
     name: 'Volt 65W Dual GaN Charger',
-    slug: 'volt-65w-gan',
+    slug: 'volt-65w',
     sku: 'ACC-CHG-505',
     productType: 'accessory',
     category: 'Chargers',
