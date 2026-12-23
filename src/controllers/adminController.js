@@ -414,6 +414,7 @@ const listAdminProducts = asyncHandler(async (req, res) => {
     filter.productType = { $ne: 'accessory' };
   }
   const products = await Product.find(filter)
+    .select('+costPrice')
     .populate('collectionRef', 'name slug')
     .sort({ displayOrder: 1, createdAt: -1 });
   res.json({ success: true, count: products.length, data: products });
@@ -466,7 +467,7 @@ const createProduct = asyncHandler(async (req, res) => {
   const variants = normalizeVariants(body.variants);
   const deviceImages = normalizeDeviceImages(body.deviceImages);
   const rawGallery = Array.isArray(body.gallery) ? body.gallery.filter(Boolean) : [];
-  const mainImage = body.image || rawGallery[0] || variants[0]?.image || '/images/cases/case-atelier-sage.svg';
+  const mainImage = body.image || rawGallery[0] || variants[0]?.image || '/uploads/hero-sage-leather.webp';
   const finalGallery = rawGallery.length > 0 ? rawGallery : [mainImage];
 
   const product = await Product.create({
