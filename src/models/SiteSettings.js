@@ -63,11 +63,11 @@ const siteSettingsSchema = new mongoose.Schema(
       default: 1999,
     },
     business: {
-      contactEmail: { type: String, default: '', trim: true },
-      whatsappNumber: { type: String, default: '', trim: true },
-      instagramUrl: { type: String, default: '', trim: true },
-      businessAddress: { type: String, default: '', trim: true },
-      returnWindowDays: { type: Number, default: 7, min: 0, max: 60 },
+      contactEmail: { type: String, default: 'iconcasesindia@gmail.com', trim: true },
+      whatsappNumber: { type: String, default: '+917448739202', trim: true },
+      instagramUrl: { type: String, default: 'https://www.instagram.com/iconcases.in/', trim: true },
+      businessAddress: { type: String, default: 'India · Open 24×7 Online', trim: true },
+      returnWindowDays: { type: Number, default: 3, min: 0, max: 60 },
       lowStockThreshold: { type: Number, default: 10, min: 1, max: 500 },
     },
     payments: {

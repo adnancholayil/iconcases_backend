@@ -709,7 +709,7 @@ const trackOrdersByPhone = asyncHandler(async (req, res) => {
   }
 
   const settings = await SiteSettings.findOne({ key: 'default' }).lean();
-  const returnWindowDays = settings?.business?.returnWindowDays ?? 7;
+  const returnWindowDays = settings?.business?.returnWindowDays ?? 3;
 
   const sanitized = orders.map((order) => {
     if (isOrderOwnerOrPhoneMatch(order, req, '')) {
@@ -771,7 +771,7 @@ const trackOrder = asyncHandler(async (req, res) => {
     success: true,
     data: {
       ...order,
-      returnWindowDays: settings?.business?.returnWindowDays ?? 7,
+      returnWindowDays: settings?.business?.returnWindowDays ?? 3,
     },
   });
 });
@@ -855,7 +855,7 @@ const submitReturnRequest = asyncHandler(async (req, res) => {
   }
 
   const settings = await SiteSettings.findOne({ key: 'default' }).lean();
-  const windowDays = settings?.business?.returnWindowDays ?? 7;
+  const windowDays = settings?.business?.returnWindowDays ?? 3;
   const deliveredDate = order.deliveredAt || order.updatedAt || order.createdAt;
   const daysElapsed = (Date.now() - new Date(deliveredDate).getTime()) / (1000 * 60 * 60 * 24);
   if (daysElapsed > windowDays) {

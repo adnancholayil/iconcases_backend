@@ -25,17 +25,25 @@ const getStorefrontConfig = asyncHandler(async (req, res) => {
       freeShippingThreshold: settings?.freeShippingThreshold ?? 1999,
       business: {
         contactEmail:
-          settings?.business?.contactEmail || process.env.CONTACT_EMAIL || '',
+          settings?.business?.contactEmail ||
+          process.env.CONTACT_EMAIL ||
+          'iconcasesindia@gmail.com',
         whatsappNumber:
-          settings?.business?.whatsappNumber || process.env.WHATSAPP_NUMBER || '',
+          settings?.business?.whatsappNumber ||
+          process.env.WHATSAPP_NUMBER ||
+          '+917448739202',
         instagramUrl:
-          settings?.business?.instagramUrl || process.env.INSTAGRAM_URL || '',
+          settings?.business?.instagramUrl ||
+          process.env.INSTAGRAM_URL ||
+          'https://www.instagram.com/iconcases.in/',
         businessAddress:
-          settings?.business?.businessAddress || process.env.BUSINESS_ADDRESS || '',
+          settings?.business?.businessAddress ||
+          process.env.BUSINESS_ADDRESS ||
+          'India · Open 24×7 Online',
         returnWindowDays:
           typeof settings?.business?.returnWindowDays === 'number'
             ? settings.business.returnWindowDays
-            : 7,
+            : 3,
         lowStockThreshold:
           typeof settings?.business?.lowStockThreshold === 'number'
             ? settings.business.lowStockThreshold
