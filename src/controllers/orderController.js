@@ -363,6 +363,67 @@ const getMyOrders = asyncHandler(async (req, res) => {
   });
 });
 
+// @desc    Track orders using only 10-digit mobile number (no Order ID required)
+// @route   GET /api/orders/track-by-phone?phone=9876543210
+// @access  Public (rate-limited, masks street address for non-session callers)
+const trackOrdersByPhone = asyncHandler(async (req, res) => {
+  const digits = normalizePhoneDigits(req.query.phone);
+  if (!/^[6-9]\d{9}$/.test(digits)) {
+    throw new ApiError(400, 'Please enter a valid 10-digit Indian mobile number.');
+  }
+
+  const sessionId = req.headers['x-session-id'];
+  const pattern = new RegExp(`${digits.slice(0, 5)}\\s*-?\\s*${digits.slice(5)}$`);
+  const orders = await Order.find({
+    'shippingAddress.phone': { $regex: pattern },
+  })
+    .sort({ createdAt: -1 })
+    .limit(20)
+    .lean();
+
+  if (!orders || orders.length === 0) {
+    throw new ApiError(
+      404,
+      `No orders found for +91 ${digits}. Please check the mobile number used at checkout.`
+    );
+  }
+
+  const sanitized = orders.map((order) => {
+    const isOwner =
+      (req.user &&
+        order.user &&
+        order.user.toString() === req.user._id.toString()) ||
+      (sessionId && order.sessionId && order.sessionId === sessionId);
+
+    if (isOwner) {
+      return order;
+    }
+
+    const firstName = String(order.shippingAddress?.fullName || '')
+      .trim()
+      .split(/\s+/)[0];
+
+    return {
+      ...order,
+      shippingAddress: {
+        fullName: firstName || 'Customer',
+        city: order.shippingAddress?.city || '',
+        state: order.shippingAddress?.state || '',
+        postalCode: order.shippingAddress?.postalCode || '',
+        phone: `••••••${digits.slice(-4)}`,
+        address: '',
+        landmark: '',
+      },
+    };
+  });
+
+  res.json({
+    success: true,
+    count: sanitized.length,
+    data: sanitized,
+  });
+});
+
 // @desc    Track an order securely (orderNumber + phone OR authenticated owner)
 // @route   GET /api/orders/track/:orderNumber
 // @access  Public (phone-verified) / Private (owner)
@@ -464,6 +525,7 @@ module.exports = {
   confirmOrderPayment,
   phonepeCallback,
   getMyOrders,
+  trackOrdersByPhone,
   trackOrder,
   getOrderByNumber,
 };

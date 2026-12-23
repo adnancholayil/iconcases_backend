@@ -5,6 +5,7 @@ const {
   confirmOrderPayment,
   phonepeCallback,
   getMyOrders,
+  trackOrdersByPhone,
   trackOrder,
   getOrderByNumber,
 } = require('../controllers/orderController');
@@ -24,6 +25,7 @@ router.post('/', optionalAuth, createOrder);
 router.post('/phonepe/callback', phonepeCallback);
 router.post('/:orderNumber/confirm-payment', optionalAuth, confirmOrderPayment);
 router.get('/mine', protect, getMyOrders);
+router.get('/track-by-phone', trackLimiter, optionalAuth, trackOrdersByPhone);
 router.get('/track/:orderNumber', trackLimiter, optionalAuth, trackOrder);
 router.get('/:orderNumber', optionalAuth, getOrderByNumber);
 
