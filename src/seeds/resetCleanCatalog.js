@@ -63,7 +63,7 @@ const COLLECTIONS = [
 const CASES = [
   {
     name: 'Atelier Sage Leather Case',
-    slug: 'atelier-sage-leather-case',
+    slug: 'atelier-sage-leather',
     sku: 'CVR-LTH-101',
     productType: 'case',
     category: 'Leather',
@@ -186,7 +186,7 @@ const CASES = [
   },
   {
     name: 'Obsidian 600D Aramid Armor',
-    slug: 'obsidian-600d-aramid-armor',
+    slug: 'obsidian-aramid',
     sku: 'CVR-ARM-303',
     productType: 'case',
     category: 'Armor',
@@ -243,7 +243,7 @@ const CASES = [
   },
   {
     name: 'Frosted Mint Clear Case',
-    slug: 'frosted-mint-clear-case',
+    slug: 'frosted-mint-clear',
     sku: 'CVR-CLR-404',
     productType: 'case',
     category: 'Clear',
@@ -300,7 +300,7 @@ const CASES = [
   },
   {
     name: 'Botanical Bio-Flex Case',
-    slug: 'botanical-bio-flex-case',
+    slug: 'botanical-bio-flex',
     sku: 'CVR-BIO-505',
     productType: 'case',
     category: 'Bio-Flex',
@@ -360,7 +360,7 @@ const CASES = [
 const ACCESSORIES = [
   {
     name: 'Icon Chrono S1 Smart Watch',
-    slug: 'covera-chrono-s1-smart-watch',
+    slug: 'icon-chrono-s1',
     sku: 'ACC-WTC-101',
     productType: 'accessory',
     category: 'Smart Watches',
@@ -415,7 +415,7 @@ const ACCESSORIES = [
   },
   {
     name: 'Aero Titanium Smart Ring',
-    slug: 'aero-titanium-smart-ring',
+    slug: 'aero-smart-ring',
     sku: 'ACC-RNG-202',
     productType: 'accessory',
     category: 'Smart Rings',
@@ -470,7 +470,7 @@ const ACCESSORIES = [
   },
   {
     name: 'MagVault 10K Slim Power Bank',
-    slug: 'magvault-10k-slim-power-bank',
+    slug: 'magvault-10k',
     sku: 'ACC-PWR-303',
     productType: 'accessory',
     category: 'Power Banks',
@@ -518,7 +518,7 @@ const ACCESSORIES = [
   },
   {
     name: 'Studio ANC Wireless Earbuds',
-    slug: 'studio-anc-wireless-earbuds',
+    slug: 'studio-anc-earbuds',
     sku: 'ACC-AUD-404',
     productType: 'accessory',
     category: 'Audio',
@@ -566,7 +566,7 @@ const ACCESSORIES = [
   },
   {
     name: 'Volt 65W Dual GaN Charger',
-    slug: 'volt-65w-dual-gan-charger',
+    slug: 'volt-65w-gan',
     sku: 'ACC-CHG-505',
     productType: 'accessory',
     category: 'Chargers',
