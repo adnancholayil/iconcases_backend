@@ -1,5 +1,6 @@
 const SiteSettings = require('../models/SiteSettings');
 const Offer = require('../models/Offer');
+const CustomerLead = require('../models/CustomerLead');
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
 const { getNormalizedPopupSlides } = require('../config/defaultPopupSlides');
@@ -145,6 +146,56 @@ const validateOffer = asyncHandler(async (req, res) => {
   });
 });
 
+// @desc    Save/update customer mobile number session (no OTP) for faster checkout & admin reconnect
+// @route   POST /api/storefront/customer-session
+// @access  Public
+const syncCustomerSession = asyncHandler(async (req, res) => {
+  const rawDigits = String(req.body?.phone || '').replace(/\D/g, '');
+  const phone =
+    rawDigits.length === 12 && rawDigits.startsWith('91')
+      ? rawDigits.slice(2)
+      : rawDigits.length === 11 && rawDigits.startsWith('0')
+        ? rawDigits.slice(1)
+        : rawDigits.slice(-10);
+
+  if (!/^[6-9]\d{9}$/.test(phone)) {
+    throw new ApiError(400, 'Valid 10-digit Indian mobile number is required.');
+  }
+
+  const sessionId = String(
+    req.headers['x-session-id'] || req.body?.sessionId || ''
+  )
+    .trim()
+    .slice(0, 80);
+  const allowedSources = ['bag', 'buy', 'favorite', 'checkout'];
+  const source = allowedSources.includes(req.body?.source)
+    ? req.body.source
+    : 'bag';
+
+  const updateFields = {
+    lastActiveAt: new Date(),
+    source,
+  };
+  if (sessionId) updateFields.sessionId = sessionId;
+  if (req.body?.lastProductName) {
+    updateFields.lastProductName = String(req.body.lastProductName).trim().slice(0, 120);
+  }
+  if (req.body?.lastProductSlug) {
+    updateFields.lastProductSlug = String(req.body.lastProductSlug).trim().slice(0, 120);
+  }
+  if (typeof req.body?.wishlistCount === 'number') {
+    updateFields.wishlistCount = Math.max(0, Math.round(req.body.wishlistCount));
+  }
+
+  const doc = await CustomerLead.findOneAndUpdate(
+    { phone },
+    { $set: updateFields, $setOnInsert: { phone } },
+    { upsert: true, new: true }
+  );
+
+  res.json({ success: true, data: { phone: doc.phone } });
+});
+
 // Simple in-memory cache for India Post pincode lookups
 const pincodeCache = new Map();
 
@@ -203,4 +254,4 @@ const lookupPincode = asyncHandler(async (req, res) => {
   }
 });
 
-module.exports = { getStorefrontConfig, validateOffer, lookupPincode };
+module.exports = { getStorefrontConfig, validateOffer, lookupPincode, syncCustomerSession };

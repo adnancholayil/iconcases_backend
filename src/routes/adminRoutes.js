@@ -29,6 +29,7 @@ const {
   subscribeAdminPush,
   unsubscribeAdminPush,
   sendTestAdminPush,
+  listAdminCustomers,
   listSubscribers,
   deleteSubscriber,
   listAdminReviews,
@@ -92,6 +93,7 @@ router.get('/settings', getSettings);
 router.patch('/settings', updateSettings);
 
 router.get('/orders', listOrders);
+router.get('/customers', listAdminCustomers);
 router.patch('/orders/:id/status', updateOrderStatus);
 router.patch('/orders/:id/cancel-request', resolveCancelRequest);
 router.patch('/orders/:id/return-request', resolveReturnRequest);

@@ -24,6 +24,8 @@ const { recalcProductRating } = require('./communityController');
 const { restoreOrderStockOnce } = require('../utils/inventory');
 const { getVapidPublicKey, sendPushToAllAdmins } = require('../utils/webPush');
 const PushSubscription = require('../models/PushSubscription');
+const CustomerLead = require('../models/CustomerLead');
+const Cart = require('../models/Cart');
 
 const UPLOAD_ROOT = require('../config/uploadDir');
 const UPLOAD_DIR = UPLOAD_ROOT;
@@ -1291,6 +1293,226 @@ const sendTestAdminPush = asyncHandler(async (req, res) => {
   res.json({ success: true, data: result });
 });
 
+// ============ CUSTOMERS DIRECTORY & RECONNECT ============
+
+const normalizePhone10 = (raw) => {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
+  if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
+  return digits.length === 10 ? digits : '';
+};
+
+const listAdminCustomers = asyncHandler(async (req, res) => {
+  const { search = '', segment = 'all', source = 'all', payment = 'all', sort = 'recent' } =
+    req.query || {};
+
+  const [leads, legacyUsers, allOrders, allCarts] = await Promise.all([
+    CustomerLead.find().sort({ lastActiveAt: -1 }).lean(),
+    User.find({ role: { $ne: 'admin' } })
+      .select('name email phone createdAt lastLoginAt addresses')
+      .lean(),
+    Order.find()
+      .sort({ createdAt: -1 })
+      .select(
+        'orderNumber shippingAddress totalPrice paymentMethod paymentGateway paymentStatus status items createdAt sessionId'
+      )
+      .lean(),
+    Cart.find({ 'items.0': { $exists: true } })
+      .select('sessionId user items updatedAt')
+      .lean(),
+  ]);
+
+  const cartBySession = new Map();
+  const cartByUser = new Map();
+  allCarts.forEach((c) => {
+    const itemsCount = (c.items || []).reduce((s, it) => s + (it.quantity || 1), 0);
+    const value = (c.items || []).reduce(
+      (s, it) => s + (Number(it.price) || 0) * (it.quantity || 1),
+      0
+    );
+    const summary = {
+      itemsCount,
+      value: Math.round(value),
+      topItem: c.items?.[0]?.name || '',
+      updatedAt: c.updatedAt,
+    };
+    if (c.sessionId) cartBySession.set(c.sessionId, summary);
+    if (c.user) cartByUser.set(String(c.user), summary);
+  });
+
+  const map = new Map();
+
+  const ensureCustomer = (key, initial = {}) => {
+    if (!map.has(key)) {
+      map.set(key, {
+        key,
+        phone: '',
+        name: '',
+        email: '',
+        city: '',
+        state: '',
+        source: 'bag',
+        lastProductName: '',
+        lastProductSlug: '',
+        wishlistCount: 0,
+        sessionId: '',
+        ordersCount: 0,
+        totalSpent: 0,
+        lastOrderNumber: '',
+        lastOrderStatus: '',
+        lastOrderAt: null,
+        paymentTypes: [],
+        cartItemsCount: 0,
+        cartValue: 0,
+        cartTopItem: '',
+        lastActiveAt: null,
+        createdAt: null,
+        ...initial,
+      });
+    }
+    return map.get(key);
+  };
+
+  leads.forEach((l) => {
+    const p10 = normalizePhone10(l.phone);
+    if (!p10) return;
+    const rec = ensureCustomer(p10, { phone: p10 });
+    rec.name = rec.name || l.name || '';
+    rec.email = rec.email || l.email || '';
+    rec.city = rec.city || l.city || '';
+    rec.state = rec.state || l.state || '';
+    rec.source = l.source || rec.source;
+    rec.lastProductName = l.lastProductName || rec.lastProductName;
+    rec.lastProductSlug = l.lastProductSlug || rec.lastProductSlug;
+    rec.wishlistCount = Math.max(rec.wishlistCount, l.wishlistCount || 0);
+    rec.sessionId = l.sessionId || rec.sessionId;
+    rec.lastActiveAt = l.lastActiveAt || l.updatedAt || l.createdAt;
+    rec.createdAt = l.createdAt;
+
+    if (l.sessionId && cartBySession.has(l.sessionId)) {
+      const c = cartBySession.get(l.sessionId);
+      rec.cartItemsCount = c.itemsCount;
+      rec.cartValue = c.value;
+      rec.cartTopItem = c.topItem;
+    }
+  });
+
+  legacyUsers.forEach((u) => {
+    const p10 = normalizePhone10(u.phone);
+    const key = p10 || (u.email ? `email:${u.email}` : `user:${u._id}`);
+    const rec = ensureCustomer(key, { phone: p10 });
+    rec.name = rec.name || u.name || '';
+    rec.email = rec.email || u.email || '';
+    const defAddr = (u.addresses || [])[0];
+    if (defAddr) {
+      rec.city = rec.city || defAddr.city || '';
+      rec.state = rec.state || defAddr.state || '';
+    }
+    const uTime = u.lastLoginAt || u.createdAt;
+    if (!rec.lastActiveAt || (uTime && new Date(uTime) > new Date(rec.lastActiveAt))) {
+      rec.lastActiveAt = uTime;
+    }
+    if (!rec.createdAt) rec.createdAt = u.createdAt;
+
+    if (cartByUser.has(String(u._id))) {
+      const c = cartByUser.get(String(u._id));
+      rec.cartItemsCount = Math.max(rec.cartItemsCount, c.itemsCount);
+      rec.cartValue = Math.max(rec.cartValue, c.value);
+      rec.cartTopItem = rec.cartTopItem || c.topItem;
+    }
+  });
+
+  allOrders.forEach((o) => {
+    const p10 = normalizePhone10(o.shippingAddress?.phone);
+    const email = String(o.shippingAddress?.email || '').trim().toLowerCase();
+    const key = p10 || (email ? `email:${email}` : `ord:${o.orderNumber}`);
+    const rec = ensureCustomer(key, { phone: p10 });
+    rec.name = rec.name || o.shippingAddress?.fullName || '';
+    rec.email = rec.email || email;
+    rec.city = rec.city || o.shippingAddress?.city || '';
+    rec.state = rec.state || o.shippingAddress?.state || '';
+    if (!rec.lastProductName && o.items?.[0]?.name) {
+      rec.lastProductName = o.items[0].name;
+    }
+    if (o.status !== 'Cancelled') {
+      rec.ordersCount += 1;
+      rec.totalSpent += Math.round(Number(o.totalPrice) || 0);
+    }
+    if (!rec.lastOrderAt || new Date(o.createdAt) > new Date(rec.lastOrderAt)) {
+      rec.lastOrderAt = o.createdAt;
+      rec.lastOrderNumber = o.orderNumber;
+      rec.lastOrderStatus = o.status;
+    }
+    const gw =
+      o.paymentGateway === 'cod' ||
+      String(o.paymentMethod || '').toLowerCase().includes('cash')
+        ? 'cod'
+        : 'phonepe';
+    if (!rec.paymentTypes.includes(gw)) {
+      rec.paymentTypes.push(gw);
+    }
+    if (!rec.lastActiveAt || new Date(o.createdAt) > new Date(rec.lastActiveAt)) {
+      rec.lastActiveAt = o.createdAt;
+    }
+    if (!rec.createdAt) rec.createdAt = o.createdAt;
+    if (o.sessionId && cartBySession.has(o.sessionId) && rec.cartItemsCount === 0) {
+      const c = cartBySession.get(o.sessionId);
+      rec.cartItemsCount = c.itemsCount;
+      rec.cartValue = c.value;
+      rec.cartTopItem = c.topItem;
+    }
+  });
+
+  const allCustomers = Array.from(map.values());
+
+  // Compute summary metrics before applying filters
+  const summary = {
+    total: allCustomers.length,
+    ordered: allCustomers.filter((c) => c.ordersCount > 0).length,
+    leads: allCustomers.filter((c) => c.ordersCount === 0).length,
+    withCart: allCustomers.filter((c) => c.cartItemsCount > 0).length,
+    repeat: allCustomers.filter((c) => c.ordersCount >= 2).length,
+  };
+
+  let filtered = allCustomers;
+  const q = String(search || '').trim().toLowerCase();
+  if (q) {
+    filtered = filtered.filter((c) =>
+      [c.name, c.phone, c.email, c.city, c.state, c.lastProductName, c.lastOrderNumber]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q))
+    );
+  }
+
+  if (segment === 'ordered') filtered = filtered.filter((c) => c.ordersCount > 0);
+  else if (segment === 'leads') filtered = filtered.filter((c) => c.ordersCount === 0);
+  else if (segment === 'cart') filtered = filtered.filter((c) => c.cartItemsCount > 0);
+  else if (segment === 'repeat') filtered = filtered.filter((c) => c.ordersCount >= 2);
+
+  if (source !== 'all') {
+    filtered = filtered.filter((c) => c.source === source);
+  }
+  if (payment !== 'all') {
+    filtered = filtered.filter((c) => c.paymentTypes.includes(payment));
+  }
+
+  filtered.sort((a, b) => {
+    if (sort === 'spent') return b.totalSpent - a.totalSpent;
+    if (sort === 'orders') return b.ordersCount - a.ordersCount;
+    if (sort === 'newest') {
+      return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+    }
+    return new Date(b.lastActiveAt || 0).getTime() - new Date(a.lastActiveAt || 0).getTime();
+  });
+
+  res.json({
+    success: true,
+    count: filtered.length,
+    summary,
+    data: filtered,
+  });
+});
+
 const listSubscribers = asyncHandler(async (req, res) => {
   const subs = await Newsletter.find().sort({ createdAt: -1 });
   res.json({ success: true, count: subs.length, data: subs });
@@ -1701,6 +1923,7 @@ module.exports = {
   subscribeAdminPush,
   unsubscribeAdminPush,
   sendTestAdminPush,
+  listAdminCustomers,
   listSubscribers,
   deleteSubscriber,
   listAdminReviews,

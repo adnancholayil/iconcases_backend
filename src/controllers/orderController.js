@@ -4,6 +4,7 @@ const Cart = require('../models/Cart');
 const Product = require('../models/Product');
 const Offer = require('../models/Offer');
 const SiteSettings = require('../models/SiteSettings');
+const CustomerLead = require('../models/CustomerLead');
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
 const { normalizeIdentifier } = require('../utils/identifier');
@@ -591,6 +592,27 @@ const createOrder = asyncHandler(async (req, res) => {
       order.shippingAddress,
       Boolean(req.body?.makeDefaultAddress)
     );
+  }
+
+  // Keep CustomerLead directory synced with checkout details
+  const leadPhone = normalizePhoneDigits(order.shippingAddress?.phone);
+  if (/^[6-9]\d{9}$/.test(leadPhone)) {
+    await CustomerLead.findOneAndUpdate(
+      { phone: leadPhone },
+      {
+        $set: {
+          name: order.shippingAddress.fullName || '',
+          email: order.shippingAddress.email || '',
+          city: order.shippingAddress.city || '',
+          state: order.shippingAddress.state || '',
+          sessionId: sessionId || '',
+          source: 'checkout',
+          lastActiveAt: new Date(),
+        },
+        $setOnInsert: { phone: leadPhone },
+      },
+      { upsert: true }
+    ).catch(() => {});
   }
 
   res.status(201).json({
